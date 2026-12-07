@@ -1,1 +1,1 @@
-"""TKCSDL automation pipeline scripts."""
+"""Deterministic utility scripts for the database-design AI Skill."""

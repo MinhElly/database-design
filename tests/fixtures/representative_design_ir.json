@@ -1,0 +1,491 @@
+{
+  "ir_version": "1.1.0",
+  "target_dbms": "unknown",
+  "target_dbms_version": null,
+  "sources": [
+    {
+      "file": "sanitized_oms_input.xlsx",
+      "sheet": "Tổng quan hệ thống",
+      "location": "A1:B5",
+      "source_type": "excel",
+      "excerpt": "Hệ thống Quản lý Đơn hàng (Sanitized OMS)"
+    },
+    {
+      "file": "sanitized_oms_input.xlsx",
+      "sheet": "Danh mục bảng",
+      "location": "A1:D6",
+      "source_type": "excel"
+    },
+    {
+      "file": "sanitized_oms_input.xlsx",
+      "sheet": "Chi tiết cột",
+      "location": "A1:I14",
+      "source_type": "excel"
+    }
+  ],
+  "workload_context": {
+    "access_pattern": "oltp",
+    "naming_convention": "snake_case",
+    "notes": "Target DBMS and production row-volume estimates not provided in workbook; physical choices marked pending_confirmation."
+  },
+  "metadata": {
+    "system_name": "Hệ thống Quản lý Đơn hàng (Sanitized)",
+    "system_short_name": "OMS-DEMO",
+    "customer_name": "Sanitized Example Org",
+    "doc_code": "TKCSDL-DEMO-001",
+    "year": "2026",
+    "version": "0.1-draft"
+  },
+  "modules": [
+    {
+      "name": "sales",
+      "description": "Quản lý khách hàng và đơn hàng bán",
+      "source": "sheet",
+      "status": "confirmed"
+    }
+  ],
+  "tables": [
+    {
+      "schema": null,
+      "name": "customers",
+      "module": "sales",
+      "description": "Danh mục khách hàng",
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Danh mục bảng",
+          "location": "A3:D3",
+          "source_type": "excel",
+          "excerpt": "customers | sales | Danh mục khách hàng"
+        },
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Chi tiết cột",
+          "location": "A4:I6",
+          "source_type": "excel"
+        }
+      ],
+      "columns": [
+        {
+          "name": "customer_id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": true,
+          "is_pk": true,
+          "is_fk": false,
+          "description": "Khóa chính khách hàng",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A4:I4",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "customer_code",
+          "data_type": "VARCHAR(50)",
+          "nullable": false,
+          "unique": true,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Mã khách hàng duy nhất",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A5:I5",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "full_name",
+          "data_type": "VARCHAR(200)",
+          "nullable": false,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Họ tên khách hàng",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A6:I6",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "phone_number",
+          "data_type": "VARCHAR(20)",
+          "nullable": true,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Số điện thoại liên hệ (hiển thị trên màn hình tạo khách hàng)",
+          "auto_suggested": true,
+          "needs_confirmation": true,
+          "status": "inferred",
+          "sources": [
+            {
+              "file": "mockup_customer_form.png",
+              "location": "SCR-CUST-01 / Số điện thoại",
+              "source_type": "mockup"
+            }
+          ]
+        }
+      ],
+      "constraints": {
+        "primary_key": {
+          "name": "pk_customers",
+          "columns": ["customer_id"],
+          "status": "confirmed"
+        },
+        "unique_constraints": [
+          {
+            "name": "uq_customers_code",
+            "columns": ["customer_code"],
+            "status": "confirmed"
+          }
+        ]
+      },
+      "functional_dependencies": [
+        {
+          "determinant": ["customer_id"],
+          "dependent": ["customer_code", "full_name"],
+          "status": "confirmed"
+        },
+        {
+          "determinant": ["customer_code"],
+          "dependent": ["customer_id", "full_name"],
+          "status": "inferred",
+          "notes": "Candidate key inferred from Unique flag; confirm business immutability."
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "schema": null,
+      "name": "orders",
+      "module": "sales",
+      "description": "Đơn hàng bán",
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Danh mục bảng",
+          "location": "A4:D4",
+          "source_type": "excel",
+          "excerpt": "orders | sales | Đơn hàng bán"
+        },
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Chi tiết cột",
+          "location": "A7:I9",
+          "source_type": "excel"
+        }
+      ],
+      "columns": [
+        {
+          "name": "order_id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": true,
+          "is_pk": true,
+          "is_fk": false,
+          "description": "Khóa chính đơn hàng",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A7:I7",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "customer_id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": true,
+          "fk_ref": {
+            "schema": null,
+            "table": "customers",
+            "column": "customer_id"
+          },
+          "description": "Khách hàng đặt đơn",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A8:I8",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "order_date",
+          "data_type": "DATE",
+          "nullable": false,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Ngày lập đơn hàng",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A9:I9",
+              "source_type": "excel"
+            }
+          ]
+        }
+      ],
+      "constraints": {
+        "primary_key": {
+          "name": "pk_orders",
+          "columns": ["order_id"],
+          "status": "confirmed"
+        },
+        "foreign_keys": [
+          {
+            "name": "fk_orders_customers",
+            "columns": ["customer_id"],
+            "ref_schema": null,
+            "ref_table": "customers",
+            "ref_columns": ["customer_id"],
+            "status": "confirmed"
+          }
+        ]
+      },
+      "indexes": [
+        {
+          "name": "idx_orders_customer_id",
+          "columns": ["customer_id"],
+          "index_type": "btree",
+          "unique": false,
+          "reason": "Proposed for customer order lookups; finalize once target DBMS auto-indexing behavior is confirmed.",
+          "auto_suggested": true,
+          "status": "pending_confirmation"
+        }
+      ]
+    },
+    {
+      "schema": null,
+      "name": "order_items",
+      "module": "sales",
+      "description": "Chi tiết dòng sản phẩm trong đơn hàng",
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Danh mục bảng",
+          "location": "A5:D5",
+          "source_type": "excel"
+        },
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Chi tiết cột",
+          "location": "A11:I14",
+          "source_type": "excel"
+        }
+      ],
+      "columns": [
+        {
+          "name": "order_id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": false,
+          "is_pk": true,
+          "is_fk": true,
+          "fk_ref": {
+            "schema": null,
+            "table": "orders",
+            "column": "order_id"
+          },
+          "description": "Tham chiếu đơn hàng",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A11:I11",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "line_no",
+          "data_type": "INTEGER",
+          "nullable": false,
+          "unique": false,
+          "is_pk": true,
+          "is_fk": false,
+          "description": "Số thứ tự dòng hàng trong đơn",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A12:I12",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "quantity",
+          "data_type": "INTEGER",
+          "nullable": false,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Số lượng đặt mua",
+          "status": "confirmed",
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A13:I13",
+              "source_type": "excel"
+            }
+          ]
+        },
+        {
+          "name": "unit_price",
+          "data_type": "DECIMAL(18,2)",
+          "nullable": false,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Đơn giá tại thời điểm đặt hàng (historical snapshot)",
+          "status": "confirmed",
+          "denormalization_exception": {
+            "approved": true,
+            "reason": "Point-in-time historical transaction price; distinct temporal semantics from live catalog price.",
+            "status": "confirmed"
+          },
+          "sources": [
+            {
+              "file": "sanitized_oms_input.xlsx",
+              "sheet": "Chi tiết cột",
+              "location": "A14:I14",
+              "source_type": "excel"
+            }
+          ]
+        }
+      ],
+      "constraints": {
+        "primary_key": {
+          "name": "pk_order_items",
+          "columns": ["order_id", "line_no"],
+          "status": "confirmed"
+        },
+        "foreign_keys": [
+          {
+            "name": "fk_order_items_orders",
+            "columns": ["order_id"],
+            "ref_schema": null,
+            "ref_table": "orders",
+            "ref_columns": ["order_id"],
+            "status": "confirmed"
+          }
+        ],
+        "check_constraints": [
+          {
+            "name": "chk_order_items_quantity",
+            "columns": ["quantity"],
+            "expression": "quantity > 0",
+            "description": "Extracted from cell comment on Chi tiết cột!H13",
+            "status": "confirmed"
+          }
+        ]
+      },
+      "indexes": []
+    }
+  ],
+  "mockup_trace": {
+    "mappings": [
+      {
+        "screen": "SCR-CUST-01",
+        "field_label": "Họ và tên",
+        "db_column": "customers.full_name"
+      }
+    ],
+    "unmapped_screen_fields": [
+      {
+        "screen": "SCR-CUST-01",
+        "field_label": "Số điện thoại",
+        "proposed_column": "customers.phone_number",
+        "status": "inferred"
+      }
+    ],
+    "unmapped_db_columns": []
+  },
+  "findings": [
+    {
+      "rule_id": "INPUT-STRIKE-01",
+      "category": "design",
+      "severity": "warning",
+      "target": "orders.legacy_ref",
+      "message": "Row 10 in 'Chi tiết cột' (legacy_ref) has strikethrough formatting; omitted from active columns pending stakeholder confirmation.",
+      "auto_suggested": true,
+      "needs_confirmation": true,
+      "status": "pending_confirmation",
+      "sources": [
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Chi tiết cột",
+          "location": "A10:I10",
+          "source_type": "excel"
+        }
+      ]
+    },
+    {
+      "rule_id": "INPUT-FORMULA-01",
+      "category": "design",
+      "severity": "info",
+      "target": "Danh mục bảng!D6",
+      "message": "Summary count formula '=COUNTA(A3:A5)' has no cached value in workbook; non-blocking presentational metric.",
+      "auto_suggested": true,
+      "needs_confirmation": false,
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Danh mục bảng",
+          "location": "D6",
+          "source_type": "excel"
+        }
+      ]
+    },
+    {
+      "rule_id": "INPUT-HIDDEN-01",
+      "category": "design",
+      "severity": "info",
+      "target": "sheet:Tham_chiếu_nội_bộ",
+      "message": "Hidden worksheet 'Tham_chiếu_nội_bộ' contains dropdown list values ('PK', 'FK', 'UK'); not modeled as a physical table.",
+      "auto_suggested": true,
+      "needs_confirmation": false,
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "sanitized_oms_input.xlsx",
+          "sheet": "Tham_chiếu_nội_bộ",
+          "location": "A1:A4",
+          "source_type": "excel"
+        }
+      ]
+    }
+  ]
+}

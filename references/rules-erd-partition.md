@@ -1,34 +1,86 @@
-# Rules — ERD Partitioning & `diagram-design` Integration
+# Rules — ERD Decomposition & `diagram-design` Integration
 
-Large schemas cannot fit into a single diagram due to `diagram-design`'s density budget (`layout-budget`). Partition ERDs into two levels.
+This reference guides **Step 4 (Diagram)** when planning Level 1 overview and Level 2 detailed ERDs from Design IR, invoking the external [`diagram-design`](https://github.com/cathrynlavery/diagram-design) Agent Skill, verifying exported artifacts, and updating `ir.erd_diagrams`.
 
-## 1. Two-Level ERD Hierarchy
+> **Terminology Distinction:** **ERD decomposition** groups tables into readable visual diagrams by business meaning. It is unrelated to **physical database partitioning** (storage-level range/hash/list table partitions in [rules-performance.md](./rules-performance.md)).
 
-1. **Level 1 — System Overview ERD (`diagram_type: er`)**
-   - Each node represents a **module / subsystem**.
-   - Edges represent cross-module foreign key relationships (with cardinality / FK counts).
-2. **Level 2 — Module Detail ERDs (`diagram_type: db-schema`)**
-   - Target density: **8–15 tables per diagram** (hard split if a module exceeds 15 tables).
-   - Displays physical tables, columns, data types, PKs, and FKs.
-   - **Cross-module stub tables**: When table `A` in module `M1` references table `B` in module `M2`, render `B` as a **stub node** (table name + PK column only, visually muted) inside `M1`'s diagram so FK lines stay readable without duplicating full columns.
+---
 
-## 2. Module Clustering Algorithm (`partition_erd.py`)
+## 1. Verified `diagram-design` Interface (`v2.6`)
 
-1. **Primary source**: Use the `module` (phân hệ) column from the `Input CSDL` sheet whenever populated.
-2. **Fallback clustering** (when `module` is missing):
-   - Step 1: Group tables by connected/dense communities in the FK graph (e.g., greedy modularity / label propagation).
-   - Step 2: Refine/group isolated tables using common table-name prefixes (e.g., `auth_*`, `inv_*`, `ord_*`).
-   - Step 3: Mark inferred modules as `source: "auto_clustered"` and prompt the user to confirm before finalizing.
-3. **Oversized module split**: If any module has >15 tables, split into sub-diagrams (`<module>_part1`, `<module>_part2`, ...) maximizing internal FK cohesion.
+Install once via the host's skill installer (e.g., `npx skills add cathrynlavery/diagram-design -g -y`).
 
-## 3. `diagram-design` Workflow & Stability Controls
+The upstream skill authors self-contained `.html` files with inline `<svg>` following its design system (`references/type-er.md`, `references/type-db-schema.md`, `references/style-guide.md`, `references/export.md`) and ships these verified CLI utilities inside `<diagram-design-dir>/scripts/`:
 
-- Install once: `npx skills add cathrynlavery/diagram-design`
-- **Brand Onboarding**: Configure company colors and offline system fonts in a profile (see `assets/brand-profile.example.json`) instead of the default orange theme.
-- **Content-Hash Caching**: Compute a deterministic SHA-256 `content_hash` for each diagram's spec (tables, columns, PK/FKs, brand profile). If the hash matches the cached artifact, **skip re-rendering** to prevent nondeterministic layout drift.
-- **Quality Gates**:
-  1. Generate HTML/SVG via `diagram-design`.
-  2. Run `self_check.py` (must pass with zero clipping or text-overlap errors).
-  3. Export PNG at 2x–3x scale via `export_png.py` (or SVG via `export_svg.py`) for sharp DOCX insertion.
-  4. If a diagram still fails width/density checks, automatically split it further into smaller sub-diagrams.
-- **Cross-referencing**: Assign every diagram a stable ID (e.g., `ERD-00` overview, `ERD-01`..`ERD-N` modules), caption, and link to the corresponding Section 2.x table descriptions.
+| Script | Verified CLI Interface | Purpose & Prerequisites |
+| :--- | :--- | :--- |
+| `self_check.py` | `python <skill-dir>/scripts/self_check.py [--offline] <file.html>` | Accessible-SVG contract, single-file safety, viewBox bounds, text width budget. Use `--offline` for system-font local diagrams (zero network requests). |
+| `verify_geometry.py` | `python <skill-dir>/scripts/verify_geometry.py <file.html>` | Checks node overlaps, label-mask clipping, orthogonal connector rules, corner clearance, fan attach spacing, stacked strokes, and box transit. |
+| `export_svg.py` | `python <skill-dir>/scripts/export_svg.py [--system-fonts] <src.html> [<out.svg>]` | Extracts standalone SVG with carried CSS, namespaced defs IDs, and RGBA normalization. |
+| `export_png.py` | `python <skill-dir>/scripts/export_png.py <src.html> <out.png> [scale]` | Rasterizes the first `<svg>` via Playwright Chromium (`scale` in `1..4`, default `2`, transparent background). Requires Python `playwright` + Chromium browser binary. |
+
+**Privacy & offline rule:** Prefer `system` font mode (no external Google Fonts `<link>`, validated with `self_check.py --offline`) when working with confidential internal schemas so no schema text or network requests leave the local environment.
+
+**Failure handling:** If `diagram-design`, `playwright`, or Chromium is unavailable, stop PNG export and report the exact blocker. Never fabricate blank PNGs or silently substitute an unapproved renderer.
+
+---
+
+## 2. Two-Level ERD Decomposition & Source Fidelity
+
+Use **Design IR** ([assets/ir.schema.json](../assets/ir.schema.json)) as the sole authoritative source for tables, columns, keys, and relationships. **Never infer foreign keys solely from similarly named columns.**
+
+### Level 1 — System Overview (`level: 1`, `diagram_type: "er"`)
+
+- Follow `diagram-design`'s `references/type-er.md`.
+- Show business modules / subsystems and major entities plus relevant inter-module relationships.
+- Omit noisy non-key column detail (all omitted detail must be covered by Level 2 ERDs).
+- Split into multiple overview diagrams if domain size makes a single overview unreadable.
+
+### Level 2 — Detailed ERDs (`level: 2`, `diagram_type: "db-schema"`)
+
+- Follow `diagram-design`'s `references/type-db-schema.md`.
+- **Group by business meaning** (domain cohesion and FK locality)—never by alphabetical order or rigid fixed table counts.
+- **Adaptive decomposition:** Split dense modules based on column count, FK edge density, available DOCX page width, and text legibility rather than shrinking text until unreadable (as a readability baseline, `type-db-schema.md` targets ~5–8 focused tables per physical schema figure when columns and FK labels are dense).
+- Display physical table names, relevant column names & SQL data types, and explicit `PK`, `FK`, `UQ`, `NN` chips (clearly marking composite PK/FK memberships and column-to-column FK mappings).
+- Show cardinality/optionality or `ON DELETE` actions **only** when supported by the Design IR.
+- **Cross-module external stubs (`stub_tables`):** When table `A` in diagram `D1` references table `B` owned by another module/diagram `D2`, render `B` in `D1` as a visually distinct **external stub** (muted dashed border, `EXTERNAL STUB` tag, table name + referenced key column(s) only) rather than duplicating `B`'s full column list. A table must never appear in both `tables` and `stub_tables` of the same diagram.
+- **Complete coverage:** Every table in `ir.tables` must appear as a full table (`tables`) in at least one Level 2 ERD, and every declared FK (including cross-module and composite FKs) must be represented in at least one Level 2 ERD (`source` in `tables`, `target` in `tables` or `stub_tables`).
+
+---
+
+## 3. End-to-End ERD Workflow
+
+1. Run design-stage structural QA (`python -m scripts.qa_check --ir <design_ir.json> --stage design`).
+2. Plan Level 1 overview and Level 2 detailed ERDs (`ir.erd_diagrams` entries with `id`, `level`, `diagram_type`, `module`, `title`, `caption`, `tables`, `stub_tables`).
+3. Project each diagram's scope via `scripts.ir_utils.project_erd_scope(ir, erd_entry)` and compute its fingerprint via `scripts.ir_utils.compute_erd_fingerprint(...)`.
+4. Check `scripts.ir_utils.can_reuse_erd_artifact(erd_entry, expected_fingerprint, workspace_root=...)`: reuse ONLY when the fingerprint matches AND the existing PNG/HTML artifacts exist and validate.
+5. For new or stale diagrams, author the HTML/SVG following `diagram-design` conventions (system fonts when offline/confidential).
+6. Run `self_check.py [--offline]` and `verify_geometry.py`; fix every reported overlap, mask clip, or connector rule failure.
+7. Explicitly export PNG via `export_png.py <src.html> <out.png> 2` (or `3` for high-DPI print).
+8. Record `content_hash`, `spec_path`, and `image_path` on `ir.erd_diagrams[*]`.
+9. Run Structural & Artifact QA:
+   ```bash
+   python -m scripts.qa_check --ir <design_ir.json> --stage delivery --check-erd-artifacts --workspace-root <work_dir>
+   ```
+10. Perform **Semantic & Visual QA** by opening/inspecting each rendered PNG (verifying table/column names, PK/FK accuracy, composite keys, direction/cardinality, readability, crossings, clipping, and stub clarity). Record completion explicitly in `document_mapping.json` (`erd_policy.semantic_review_completed: true`) only after actual inspection.
+11. Embed verified PNGs into the internal DOCX template copy via `scripts/build_docx.py` (see [doc-structure.md](./doc-structure.md)).
+
+---
+
+## 4. Content Hashing & Reuse Rules
+
+A diagram fingerprint (`scripts.ir_utils.compute_erd_fingerprint`) hashes:
+- Diagram identity/scope (`id`, `level`, `diagram_type`, `module`, `title`, `caption`).
+- Projected IR definitions (tables, columns, types, PK/FK/composite constraints, indexes, and stub key columns).
+- Active `brand_profile` and `layout_config` (font source, preset, export scale).
+- Installed `renderer_version` (e.g., `"diagram-design@2.6"`).
+
+An unchanged Design IR alone is **not** sufficient to reuse an image if branding, layout config, or renderer version changed, or if the PNG is missing or corrupted.
+
+---
+
+## 5. Three-Layer ERD QA
+
+1. **Structural QA (`scripts/qa_check.py --stage delivery`):** Verifies all referenced tables and stubs exist, zero full/stub overlap, 100% Level 2 full-table coverage, 100% declared FK coverage (including cross-module and composite FKs), and multi-module overview presence.
+2. **Artifact QA (`scripts/qa_check.py --check-erd-artifacts`):** Verifies HTML/SVG specs and PNGs exist inside the workspace boundary, PNGs pass `Pillow` integrity verification with positive appropriate dimensions, and hashes match expected fingerprints.
+3. **Semantic & Visual QA (AI Agent):** Inspects actual rendered PNGs for semantic fidelity and visual quality alongside `diagram-design`'s `self_check.py` and `verify_geometry.py`. **A valid PNG or passing geometry script never proves semantic ERD accuracy.**

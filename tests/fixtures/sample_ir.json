@@ -1,6 +1,20 @@
 {
-  "ir_version": "1.0.0",
+  "ir_version": "1.1.0",
   "target_dbms": "postgresql",
+  "target_dbms_version": "16",
+  "sources": [
+    {
+      "file": "Input_CSDL_OMS.xlsx",
+      "sheet": "Table_Catalog",
+      "location": "A1:H3",
+      "source_type": "excel"
+    }
+  ],
+  "workload_context": {
+    "access_pattern": "oltp",
+    "retention_policy": "7 years for completed orders",
+    "naming_convention": "snake_case"
+  },
   "metadata": {
     "system_name": "Sample Order Management System",
     "system_short_name": "OMS",
@@ -14,7 +28,8 @@
     {
       "name": "orders",
       "description": "Order processing module",
-      "source": "sheet"
+      "source": "sheet",
+      "status": "confirmed"
     }
   ],
   "tables": [
@@ -23,6 +38,15 @@
       "name": "customers",
       "module": "orders",
       "description": "Customer master data",
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "Input_CSDL_OMS.xlsx",
+          "sheet": "customers",
+          "location": "A1:G4",
+          "source_type": "excel"
+        }
+      ],
       "columns": [
         {
           "name": "id",
@@ -31,7 +55,8 @@
           "unique": true,
           "is_pk": true,
           "is_fk": false,
-          "description": "Customer primary key"
+          "description": "Customer primary key",
+          "status": "confirmed"
         },
         {
           "name": "code",
@@ -40,7 +65,29 @@
           "unique": true,
           "is_pk": false,
           "is_fk": false,
-          "description": "Business customer code"
+          "description": "Business customer code",
+          "status": "confirmed"
+        }
+      ],
+      "constraints": {
+        "primary_key": {
+          "name": "pk_customers",
+          "columns": ["id"],
+          "status": "confirmed"
+        },
+        "unique_constraints": [
+          {
+            "name": "uq_customers_code",
+            "columns": ["code"],
+            "status": "confirmed"
+          }
+        ]
+      },
+      "functional_dependencies": [
+        {
+          "determinant": ["id"],
+          "dependent": ["code"],
+          "status": "confirmed"
         }
       ],
       "indexes": []
@@ -50,6 +97,22 @@
       "name": "orders",
       "module": "orders",
       "description": "Customer sales orders",
+      "status": "confirmed",
+      "sources": [
+        {
+          "file": "Input_CSDL_OMS.xlsx",
+          "sheet": "orders",
+          "location": "A1:G4",
+          "source_type": "excel"
+        }
+      ],
+      "workload": {
+        "estimated_rows": 2000000,
+        "growth_rate": "100k/month",
+        "key_query_patterns": ["Lookup orders by customer_id"],
+        "retention_policy": "7 years",
+        "status": "confirmed"
+      },
       "columns": [
         {
           "name": "id",
@@ -58,7 +121,8 @@
           "unique": true,
           "is_pk": true,
           "is_fk": false,
-          "description": "Order primary key"
+          "description": "Order primary key",
+          "status": "confirmed"
         },
         {
           "name": "customer_id",
@@ -72,15 +136,35 @@
             "table": "customers",
             "column": "id"
           },
-          "description": "Reference to customer"
+          "description": "Reference to customer",
+          "status": "confirmed"
         }
       ],
+      "constraints": {
+        "primary_key": {
+          "name": "pk_orders",
+          "columns": ["id"],
+          "status": "confirmed"
+        },
+        "foreign_keys": [
+          {
+            "name": "fk_orders_customers",
+            "columns": ["customer_id"],
+            "ref_schema": "public",
+            "ref_table": "customers",
+            "ref_columns": ["id"],
+            "status": "confirmed"
+          }
+        ]
+      },
       "indexes": [
         {
           "name": "idx_orders_customer_id",
           "columns": ["customer_id"],
           "index_type": "btree",
-          "unique": false
+          "unique": false,
+          "reason": "Supports frequent customer order history lookups and FK join checks",
+          "status": "confirmed"
         }
       ]
     }
