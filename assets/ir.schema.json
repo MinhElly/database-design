@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/tkcsdl/ir.schema.json",
+  "title": "TKCSDL Intermediate Representation (IR)",
+  "description": "Unified JSON schema representing database schema, validations, ERD partitions, mockup traceability, and revision changelog.",
+  "type": "object",
+  "required": ["ir_version", "metadata", "tables"],
+  "properties": {
+    "ir_version": { "type": "string", "example": "1.0.0" },
+    "target_dbms": {
+      "type": "string",
+      "enum": ["postgresql", "mysql", "sqlserver", "oracle", "generic"],
+      "default": "postgresql"
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["system_name", "version"],
+      "properties": {
+        "system_name": { "type": "string" },
+        "system_short_name": { "type": "string" },
+        "customer_name": { "type": "string" },
+        "project_code": { "type": "string" },
+        "doc_code": { "type": "string" },
+        "year": { "type": "string" },
+        "version": { "type": "string" },
+        "signoff": {
+          "type": "object",
+          "properties": {
+            "prepared_date": { "type": "string" },
+            "prepared_title": { "type": "string" },
+            "reviewer_1_date": { "type": "string" },
+            "reviewer_1_title": { "type": "string" },
+            "reviewer_2_date": { "type": "string" },
+            "reviewer_2_title": { "type": "string" },
+            "approver_date": { "type": "string" },
+            "approver_title": { "type": "string" }
+          }
+        }
+      }
+    },
+    "revision_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["change_date", "change_type", "old_version", "new_version", "change_desc"],
+        "properties": {
+          "change_date": { "type": "string" },
+          "change_location": { "type": "string" },
+          "change_type": { "type": "string" },
+          "change_source": { "type": "string" },
+          "old_version": { "type": "string" },
+          "change_desc": { "type": "string" },
+          "new_version": { "type": "string" }
+        }
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "source": { "type": "string", "enum": ["sheet", "auto_clustered", "manual"] }
+        }
+      }
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["schema", "name", "columns"],
+        "properties": {
+          "schema": { "type": "string", "default": "public" },
+          "name": { "type": "string" },
+          "module": { "type": "string" },
+          "description": { "type": "string" },
+          "manual_notes": { "type": "string" },
+          "is_high_volume": { "type": "boolean", "default": false },
+          "auto_suggested": { "type": "boolean", "default": false },
+          "denormalization_exception": {
+            "type": "object",
+            "properties": {
+              "approved": { "type": "boolean" },
+              "reason": { "type": "string" }
+            }
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "data_type"],
+              "properties": {
+                "name": { "type": "string" },
+                "data_type": { "type": "string" },
+                "nullable": { "type": "boolean", "default": true },
+                "unique": { "type": "boolean", "default": false },
+                "is_pk": { "type": "boolean", "default": false },
+                "is_fk": { "type": "boolean", "default": false },
+                "fk_ref": {
+                  "type": "object",
+                  "required": ["schema", "table", "column"],
+                  "properties": {
+                    "schema": { "type": "string" },
+                    "table": { "type": "string" },
+                    "column": { "type": "string" },
+                    "on_delete": { "type": "string" },
+                    "on_update": { "type": "string" }
+                  }
+                },
+                "default": { "type": ["string", "null"] },
+                "description": { "type": "string" },
+                "manual_notes": { "type": "string" },
+                "auto_suggested": { "type": "boolean", "default": false },
+                "needs_confirmation": { "type": "boolean", "default": false }
+              }
+            }
+          },
+          "indexes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "columns"],
+              "properties": {
+                "name": { "type": "string" },
+                "columns": { "type": "array", "items": { "type": "string" } },
+                "index_type": { "type": "string", "default": "btree" },
+                "unique": { "type": "boolean", "default": false },
+                "reason": { "type": "string" },
+                "auto_suggested": { "type": "boolean", "default": false }
+              }
+            }
+          },
+          "partition": {
+            "type": ["object", "null"],
+            "properties": {
+              "strategy": { "type": "string", "enum": ["range", "hash", "list"] },
+              "key_columns": { "type": "array", "items": { "type": "string" } },
+              "granularity": { "type": "string" },
+              "retention": { "type": "string" },
+              "auto_suggested": { "type": "boolean", "default": false }
+            }
+          },
+          "triggers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": { "type": "string" },
+                "timing": { "type": "string" },
+                "event": { "type": "string" },
+                "description": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "auto_codes": {
+      "type": "array",
+      "description": "Section 5.x auto-generated code rules",
+      "items": {
+        "type": "object",
+        "required": ["code_name", "column_name", "code_rule"],
+        "properties": {
+          "code_name": { "type": "string" },
+          "table_name": { "type": "string" },
+          "column_name": { "type": "string" },
+          "code_rule": { "type": "string" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule_id", "category", "severity", "target", "message"],
+        "properties": {
+          "rule_id": { "type": "string" },
+          "category": { "type": "string", "enum": ["3nf", "performance", "naming", "mockup", "qa", "breaking_change"] },
+          "severity": { "type": "string", "enum": ["error", "warning", "info"] },
+          "target": { "type": "string" },
+          "message": { "type": "string" },
+          "suggestion": { "type": "string" },
+          "auto_suggested": { "type": "boolean", "default": true },
+          "needs_confirmation": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "erd_diagrams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "level", "title", "tables"],
+        "properties": {
+          "id": { "type": "string" },
+          "level": { "type": "integer", "enum": [1, 2] },
+          "diagram_type": { "type": "string", "enum": ["er", "db-schema"] },
+          "module": { "type": "string" },
+          "title": { "type": "string" },
+          "caption": { "type": "string" },
+          "tables": { "type": "array", "items": { "type": "string" } },
+          "stub_tables": { "type": "array", "items": { "type": "string" } },
+          "content_hash": { "type": "string" },
+          "spec_path": { "type": "string" },
+          "image_path": { "type": "string" }
+        }
+      }
+    },
+    "mockup_trace": {
+      "type": "object",
+      "properties": {
+        "mappings": { "type": "array", "items": { "type": "object" } },
+        "unmapped_screen_fields": { "type": "array", "items": { "type": "object" } },
+        "unmapped_db_columns": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "diff": {
+      "type": "object",
+      "description": "Populated in Mode B",
+      "properties": {
+        "base_version": { "type": "string" },
+        "target_version": { "type": "string" },
+        "changes": { "type": "array", "items": { "type": "object" } },
+        "breaking_changes": { "type": "array", "items": { "type": "object" } },
+        "affected_modules": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

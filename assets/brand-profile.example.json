@@ -1,0 +1,22 @@
+{
+  "profile_name": "company-default",
+  "font_family": "Segoe UI, Arial, sans-serif",
+  "mono_font_family": "Consolas, Courier New, monospace",
+  "palette": {
+    "background": "#FFFFFF",
+    "surface": "#F8FAFC",
+    "border": "#CBD5E1",
+    "primary": "#1E3A8A",
+    "primary_text": "#FFFFFF",
+    "accent": "#0284C7",
+    "text": "#0F172A",
+    "muted_text": "#64748B",
+    "pk_badge": "#FEF3C7",
+    "fk_badge": "#E0F2FE",
+    "stub_fill": "#F1F5F9"
+  },
+  "export": {
+    "format": "png",
+    "scale": 3
+  }
+}

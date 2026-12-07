@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+.venv/
+venv/
+ENV/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node / diagram-design
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.playwright/
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Word / Office temp files
+~$*.docx
+~$*.xlsx
+~$*.doc
+*.tmp
+
+# Generated outputs & caches
+output/
+out/
+dist_docs/
+.cache/
+*.log
+tests/tmp/

@@ -1,0 +1,100 @@
+{
+  "ir_version": "1.0.0",
+  "target_dbms": "postgresql",
+  "metadata": {
+    "system_name": "Sample Order Management System",
+    "system_short_name": "OMS",
+    "customer_name": "Example Corp",
+    "project_code": "PRJ-001",
+    "doc_code": "TKCSDL-OMS-001",
+    "year": "2026",
+    "version": "1.0"
+  },
+  "modules": [
+    {
+      "name": "orders",
+      "description": "Order processing module",
+      "source": "sheet"
+    }
+  ],
+  "tables": [
+    {
+      "schema": "public",
+      "name": "customers",
+      "module": "orders",
+      "description": "Customer master data",
+      "columns": [
+        {
+          "name": "id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": true,
+          "is_pk": true,
+          "is_fk": false,
+          "description": "Customer primary key"
+        },
+        {
+          "name": "code",
+          "data_type": "VARCHAR(50)",
+          "nullable": false,
+          "unique": true,
+          "is_pk": false,
+          "is_fk": false,
+          "description": "Business customer code"
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "schema": "public",
+      "name": "orders",
+      "module": "orders",
+      "description": "Customer sales orders",
+      "columns": [
+        {
+          "name": "id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": true,
+          "is_pk": true,
+          "is_fk": false,
+          "description": "Order primary key"
+        },
+        {
+          "name": "customer_id",
+          "data_type": "BIGINT",
+          "nullable": false,
+          "unique": false,
+          "is_pk": false,
+          "is_fk": true,
+          "fk_ref": {
+            "schema": "public",
+            "table": "customers",
+            "column": "id"
+          },
+          "description": "Reference to customer"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_orders_customer_id",
+          "columns": ["customer_id"],
+          "index_type": "btree",
+          "unique": false
+        }
+      ]
+    }
+  ],
+  "erd_diagrams": [
+    {
+      "id": "ERD-01",
+      "level": 2,
+      "diagram_type": "db-schema",
+      "module": "orders",
+      "title": "Orders Module ERD",
+      "tables": ["public.customers", "public.orders"],
+      "stub_tables": []
+    }
+  ],
+  "findings": []
+}
