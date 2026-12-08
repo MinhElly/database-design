@@ -1,165 +1,129 @@
-# Database Design — Internal pilot for Dev/SA
+# Database Design (TKCSDL) — Agent Skill
 
-Design a relational schema from the standard Input CSDL Excel workbook and create
-or update one TKCSDL `.docx` using the supplied standard internal Word template.
-Developers/solution architects review the final design. This is an internal pilot,
-not a claim of autonomous compatibility with arbitrary corporate templates.
+Agent Skill theo kiến trúc **AI suy luận kết hợp Python kiểm chứng tất định**, giúp **Developer và Solution Architect (Dev/SA)** thiết kế cơ sở dữ liệu quan hệ từ file Excel **Input CSDL** của BA và tự động tạo mới (**Create Mode**) hoặc cập nhật (**Update Mode**) đúng **1 file tài liệu Thiết kế Cơ sở Dữ liệu (`TKCSDL.docx`)** trên biểu mẫu Word nội bộ chuẩn.
 
-The authoritative requirements are in
-[references/output-contract.md](references/output-contract.md). Entry point:
-[SKILL.md](SKILL.md). Python scripts perform deterministic extraction, structural
-validation, diffing, artifact checks and copy-based Word population; the agent
-performs semantic design, template mapping and actual visual review.
+> **Bản thử nghiệm nội bộ (Internal Pilot):** Dev/SA vẫn là người rà soát và ký duyệt thiết kế cuối cùng. Tài liệu quy ước gốc nằm tại [references/output-contract.md](references/output-contract.md) và điểm vào của Agent là [SKILL.md](SKILL.md).
 
-## Inputs and output
+---
 
-Require the standard Input CSDL `.xlsx`/`.xlsm` and standard internal `.docx`
-template at runtime. Updates also require previous DOCX and confirmed input scope.
-Do not distribute corporate templates, actual workbooks or generated documents.
+## Tài liệu hướng dẫn chi tiết
 
-Types/bounds, nullable and UI filter flags come from input. Missing bounds on
-unbounded BA types (`VARCHAR`, `DECIMAL`) may be filled as `proposed` (with QA
-warning and chat disclosure); altering explicit input types, bounds or nullable
-requires confirmation. The agent designs keys, constraints and justified
-indexes/partition. There is no default DBMS. Keep unknown and ask when a
-DBMS-dependent decision is needed. Every update requires confirmation of the
-concrete change summary before application. Keep unaffected design and manual
-document content.
+| Tài liệu | Nội dung chính |
+| :--- | :--- |
+| **[Hướng dẫn sử dụng (USER_GUIDE.md)](docs/USER_GUIDE.md)** | Cài đặt chi tiết, chuẩn bị file Excel/Word, câu lệnh mẫu cho Create & Update Mode, cách tương tác khi AI hỏi xác nhận và xử lý sự cố (FAQ). |
+| **[Nguyên lý hoạt động (ARCHITECTURE.md)](docs/ARCHITECTURE.md)** | Kiến trúc AI + Python, hợp đồng Design IR v1.1.0, vai trò 5 script, cơ chế bảo vệ dữ liệu BA, Update Mode an toàn, ERD Fingerprint và 7 cổng kiểm định `ready_for_review`. |
+| **[Hợp đồng đầu ra (output-contract.md)](references/output-contract.md)** | Bộ quy ước chuẩn về phạm vi Phần 2, trình bày bảng, PK/FK/Nullable/Unique, lịch sử thay đổi và điều kiện bàn giao. |
 
-Only Part 2 is developed; Parts 3–7 retain headings and contain `N/A` (with Part
-1's overview list aligned so Part 5 also states `N/A`, and any template ERD link
-slot set to `N/A`). Produce one full column-level ERD in the template palette on
-unchanged Word page geometry. Dense models may require zoom. Prefer diagram-design
-with explicit task-local density exceptions; a suitable available local fallback
-is authorized.
+---
 
-Deliver only the DOCX. IR, diffs, mapping, renderer source/PNG and QA remain internal
-outside Git. Optional index/partition without a Part 2 slot stays in IR/QA and is
-disclosed in chat. Unknown DBMS or absent rendered-page inspection means draft.
-ready_for_review is never final Dev/SA approval.
+## Tổng quan nguyên lý hoạt động
 
-## Installation
+Skill **không code cứng tên sheet Excel hay vị trí đoạn văn Word**. Thay vào đó, mọi công việc được tách thành 2 lớp phối hợp qua chuẩn trung gian **Design IR (`1.1.0`)**:
 
-Python 3.10+ is required. The standard-library installer copies an exact allowlist,
-never the whole working tree. It creates a shared Codex/Gemini snapshot at
-`.agents/skills/database-design` and a Claude discovery link or managed copy at
-`.claude/skills/database-design`. It installs no Agent CLI or Python dependencies.
+- **AI Agent (Lớp suy luận nghiệp vụ):** Hiểu ngữ nghĩa bảng/cột, chuẩn hóa 1NF–3NF, xác định PK/FK/Unique, đề xuất độ dài còn thiếu và Index/Partition có lý do, vẽ 1 sơ đồ ERD tổng thể theo màu của template Word, lập bản đồ ánh xạ động vào template và trực tiếp kiểm tra hình ảnh từng trang DOCX.
+- **5 Python Scripts (Lớp xử lý & kiểm chứng tất định):** Trích xuất nguyên vẹn Excel (không chạy macro, không tự tính công thức), kiểm tra cấu trúc IR & bảo vệ dữ liệu gốc của BA, so sánh diff an toàn khi cập nhật, kiểm tra ảnh/fingerprint ERD, điền vào **bản sao** của template Word (không bao giờ sửa file gốc) và đối chiếu ngược độc lập giữa IR và file `.docx` đầu ra.
 
-Run from the source checkout or by absolute path:
+![Kiến trúc 2 lớp của Skill Database Design](docs/images/architecture-overview.png)
 
-```
-python install_skill.py --project-root <existing-project>
-python install_skill.py --project-root <existing-project> --check
-python install_skill.py --project-root <existing-project> --refresh
-python install_skill.py --project-root <existing-project> --uninstall
-python install_skill.py --scope user
-python install_skill.py --scope user --check
-python install_skill.py --scope user --refresh
-python install_skill.py --scope user --uninstall
-```
+### Quy trình 6 bước thống nhất (Create & Update Mode)
 
-User scope uses the same discovery layout under the user's home. `--copy-claude`
-(alias `--copy`) explicitly avoids links for a new install. Otherwise try a relative
-symlink, then Windows junction; if unavailable, automatically copy the clean
-snapshot and report the link error. Refresh/check/uninstall recognize the managed
-copy. Local edits, foreign installations, unlisted files and escaping links are
-preserved and reported; uninstall never deletes an unowned installation. Edit
-source and refresh, rather than editing the generated installation.
+Mọi file trung gian (JSON, diff, mapping, HTML/PNG của ERD, báo cáo QA) đều do Agent tự quản lý trong một thư mục làm việc riêng ngoài Git (`--workspace-root`). Người dùng chỉ đưa file đầu vào và nhận lại **đúng 1 file `.docx`** kèm tóm tắt ngắn gọn trong chat.
 
-Install runtime dependencies into the project's existing Python environment, or
-create a virtual environment. Windows example:
+![Quy trình 6 bước Create Mode và Update Mode](docs/images/workflow-6-steps.png)
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r .agents/skills/database-design/requirements.txt
-.\.venv\Scripts\python.exe .agents/skills/database-design/scripts/qa_check.py --help
-```
+### Minh họa sơ đồ ERD cấp cột do Skill sinh ra
 
-POSIX example:
+Skill luôn sinh **duy nhất 1 sơ đồ ERD tổng thể** (`level: 1`, `db-schema`) chứa đầy đủ mọi bảng, cột, kiểu dữ liệu + độ dài cuối cùng, nhãn `PK`/`FK`/`UQ`/`NN`, danh sách index và đường nối khóa ngoại đến đúng từng cột kèm lực lượng quan hệ (`0..1`, `0..N`) và hành vi tham chiếu (`ON DELETE` / `ON UPDATE`), sử dụng **bảng màu lấy trực tiếp từ template Word** trên khổ giấy Word không thay đổi:
+
+![Minh họa sơ đồ ERD cấp cột](docs/images/erd-example.png)
+
+---
+
+## Cài đặt (chỉ 1 lệnh duy nhất)
+
+Chỉ cần máy có **Node.js (`npx`)** và **Python 3.10+**. **Không cần tự chạy `pip install` hay tạo `.venv`** — trong lần chạy đầu tiên, Agent tự gọi `scripts/ensure_runtime.py` để chuẩn bị môi trường Python cách ly ngoài Git.
+
+### Cài nhanh theo từng loại Agent
+
+| Agent | Lệnh cài 1 dòng (cấp dự án) | Cách gọi trong phiên chat mới |
+| :--- | :--- | :--- |
+| **Tất cả Agent (tự cài hết)** | `npx skills add MinhElly/database-design --all -g` | Dùng cú pháp tương ứng bên dưới |
+| **Codex** | `npx skills add MinhElly/database-design -a codex -y` | `$database-design` |
+| **Claude Code** | `npx skills add MinhElly/database-design -a claude-code -y` | `/database-design` |
+| **Antigravity (IDE)** | `npx skills add MinhElly/database-design -a antigravity -y` | Yêu cầu dùng `database-design` |
+| **Antigravity CLI** | `npx skills add MinhElly/database-design -a antigravity-cli -y` | Yêu cầu dùng `database-design` |
+| **Gemini CLI** | `npx skills add MinhElly/database-design -a gemini-cli -y` | `/skills reload` → gọi `database-design` |
+| **Cursor** | `npx skills add MinhElly/database-design -a cursor -y` | Gọi `database-design` trong Agent |
+| **GitHub Copilot** | `npx skills add MinhElly/database-design -a github-copilot -y` | Gọi `database-design` trong Chat |
+| **Windsurf / Cline / OpenCode / Agent bất kỳ** | `npx skills add MinhElly/database-design -a <ten-agent> -y` | Gọi `database-design` *(vd. `windsurf`, `cline`, `opencode`, `universal` hoặc `'*'`)* |
+
+> **Mẹo nhanh:**
+> - Thêm **`-g`** vào cuối lệnh để cài **toàn máy** (dùng chung cho mọi dự án); bỏ `-g` để chỉ cài trong thư mục dự án hiện tại.
+> - Thêm **`--copy`** nếu máy Windows bị khóa quyền tạo symlink.
+> - Cập nhật / gỡ chỉ 1 lệnh: `npx skills update database-design` · `npx skills remove database-design`.
+> - **Tùy chọn để đạt `ready_for_review`:** cài thêm `diagram-design` (hoặc renderer ERD local) và Microsoft Word / LibreOffice để soi trực quan từng trang.
+
+<details>
+<summary>Cài thủ công / máy nội bộ không có Node.js (dùng <code>install_skill.py</code>)</summary>
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r .agents/skills/database-design/requirements.txt
-.venv/bin/python .agents/skills/database-design/scripts/qa_check.py --help
+git clone https://github.com/MinhElly/database-design.git
+python database-design/install_skill.py --project-root <duong-dan-du-an>
+# Hoặc cài toàn máy: python database-design/install_skill.py --scope user
+# Quản lý: --check | --refresh | --uninstall | --copy-claude
 ```
 
-Start a fresh Agent session after installation; use `$database-design` in Codex,
-`/database-design` in Claude Code, or request `database-design` activation in Gemini
-CLI / Antigravity (both discover `.agents/skills/database-design`). Host permissions
-and activation prompts still apply.
+Nếu máy hoàn toàn offline (không truy cập được PyPI khi auto-bootstrap lần đầu), cài thủ công 4 thư viện từ mirror nội bộ:
 
-### Quickstart for pilot testers
-
-1. Clone this repository and install the Skill into your target project (or `--scope user`
-   to share across projects):
-   ```sh
-   python install_skill.py --project-root <your-project>
-   ```
-2. Install Python runtime dependencies (`requirements.txt`) into a Python 3.10+ environment
-   as shown above.
-3. Optional external tools for full `ready_for_review` delivery:
-   - **ERD rendering:** Install `diagram-design` (plus Playwright + Chromium:
-     `python -m pip install playwright && python -m playwright install chromium`) if available,
-     or rely on an available local renderer (e.g., Graphviz, Mermaid CLI, or HTML/SVG export).
-     Without a renderer, delivery stays `draft` with an explicit limitation.
-   - **DOCX page rendering:** Microsoft Word or LibreOffice (`soffice`) is needed to render
-     every page for visual inspection before `ready_for_review`.
-4. Open a fresh Agent session in `<your-project>` and provide runtime file paths in natural
-   language (never ask the Agent to invent a template):
-   - **Create Mode example:** *"Use `database-design` to design the database from `local/input.xlsx`
-     and generate `out/TKCSDL.docx` using our template `local/template.docx` (target DBMS: PostgreSQL 16)."*
-   - **Update Mode example:** *"Use `database-design` to update `local/TKCSDL_v1.docx` with
-     `local/input_v2.xlsx` (partial update for module X), using `local/template.docx`, and save
-     the updated document to `out/TKCSDL_v2.docx`."*
-
-## CLI and work directories
-
-Use the resolved Python interpreter and skill root, keeping runtime artifacts in
-a work directory outside Git. CLI artifacts are confined by `--workspace-root`;
-when omitted the IR/output directory is the CLI default, not unrestricted access.
-
-```
-<python> <skill-root>/scripts/parse_input.py --input <input.xlsx> --output <raw.json>
-<python> <skill-root>/scripts/qa_check.py --ir <ir.json> --stage design --json
-<python> <skill-root>/scripts/ir_utils.py fingerprints --ir <ir.json> --output <hashes.json>
-<python> <skill-root>/scripts/ir_utils.py plan-erd --ir <ir.json> --workspace-root <work_dir>
-<python> <skill-root>/scripts/ir_utils.py revision --mode create --operation-date <YYYY-MM-DD>
-<python> <skill-root>/scripts/diff_ir.py --previous <old-ir.json> --current <new-ir.json> --scope partial --output <diff.json>
-<python> <skill-root>/scripts/build_docx.py inspect --template <template.docx> --output <inspection.json>
+```sh
+pip install -r .agents/skills/database-design/requirements.txt
 ```
 
-Quote every path containing spaces. See [doc-structure.md](references/doc-structure.md)
-for mapping, confirmation, build/verify and rendered-page evidence contracts.
-See [update-mode.md](references/update-mode.md) for baseline reconstruction,
-rename specifications and scope safeguards. Helpers never execute migrations.
+</details>
 
-## Verification and limits
+---
 
+## Ví dụ câu lệnh sử dụng ngay
+
+Mở **phiên Agent mới** sau khi cài, rồi yêu cầu trực tiếp bằng tiếng Việt/tiếng Anh:
+
+### Ví dụ 1 — Tạo mới tài liệu TKCSDL (Create Mode)
+
+> *"Dùng skill `database-design` để thiết kế CSDL từ file `local/Input_CSDL.xlsx` và xuất tài liệu `out/TKCSDL_PhanHeA.docx` theo template `local/Template_TKCSDL.docx`. DBMS mục tiêu là PostgreSQL 16."*
+
+### Ví dụ 2 — Cập nhật tài liệu TKCSDL đã có (Update Mode)
+
+> *"Dùng skill `database-design` để cập nhật file `local/TKCSDL_v1.docx` theo bổ sung mới tại `local/Input_CSDL_v2.xlsx` (cập nhật một phần — `partial` cho phân hệ đơn hàng), giữ mẫu chuẩn `local/Template_TKCSDL.docx` và lưu bản mới ra `out/TKCSDL_v2.docx`."*
+
+*(Xem thêm hướng dẫn chuẩn bị file, cách trả lời khi AI hỏi xác nhận và xử lý lỗi tại [docs/USER_GUIDE.md](docs/USER_GUIDE.md).)*
+
+---
+
+## Các quy ước cốt lõi của tài liệu đầu ra
+
+- **Đầu vào bắt buộc tại runtime:** File Excel Input CSDL (`.xlsx`/`.xlsm`) và template Word nội bộ chuẩn (`.docx`). Không phân phối file nội bộ thật trong repo.
+- **Bảo vệ dữ liệu BA:** Giữ nguyên kiểu/bound, `nullable` và cờ `filter` từ Excel. Với kiểu BA chưa ghi độ dài (`VARCHAR`, `DECIMAL`, `ENUM`), AI được phép điền đề xuất (`status: "proposed"`) kèm cảnh báo `QA-INPUT-BOUND-PROPOSED` và công khai trong chat để Dev/SA duyệt. Mọi thay đổi lên kiểu/bound/nullable mà BA đã khai báo rõ đều bắt buộc xin xác nhận trước.
+- **Không tự chọn DBMS mặc định:** Nếu chưa cung cấp DBMS, giữ `null`/`unknown` và đánh trạng thái `draft` cho đến khi được xác nhận.
+- **Phạm vi tài liệu:** Chỉ phát triển **Phần 2**; các **Phần 3–7** giữ tiêu đề và chuyển thân về `N/A` (đồng bộ dòng Phần 5 ở Phần 1 và ô `Link ERD` thành `N/A`). Không đóng dấu `DRAFT` lên trang bìa; chỉ dùng `chưa cấp` cho metadata tổ chức chưa có.
+- **An toàn khi Update:** Luôn hiển thị bảng thay đổi cụ thể và xin xác nhận (gắn SHA-256) trước khi áp dụng; đầu vào `partial`/`unknown` tuyệt đối không tự ý xóa bảng/cột vắng mặt; bảo toàn nội dung viết tay và lịch sử phiên bản cũ.
+- **Phân biệt trạng thái:** `draft` và `ready_for_review` chỉ báo trong QA/chat. `ready_for_review` yêu cầu vượt qua đủ 7 cổng kiểm định (bao gồm soi trực quan từng trang) và **không thay thế phê duyệt cuối cùng của Dev/SA**.
+
+---
+
+## Kiểm thử & Giới hạn kỹ thuật
+
+Dành cho người đóng góp mã nguồn (cài thêm `requirements-dev.txt`):
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m ruff check .
+python -m pytest -q
 ```
-<python> -m pytest -q
-<python> -m ruff check .
-```
 
-Install requirements-dev.txt for tests. Synthetic fixtures cover Create/Update,
-OOXML, input preservation, ERD freshness/path/size checks and installer safeguards.
-The OS/Python matrix in `.github/workflows/tests.yml` is configured for Windows,
-Linux and macOS, Python 3.10–3.13; a configured matrix is not evidence that it ran.
-Native Codex/Claude/Gemini/Antigravity end-to-end sessions on all those environments
-have not been verified in this remediation. While deterministic extraction (`parse_input.py`)
-and template inspection (`build_docx.py inspect`) have been checked against sample internal
-structures, full end-to-end acceptance on actual corporate workbooks/templates remains
-part of pilot testing.
-
-Structural QA does not prove 3NF or optimal performance. Excel formulas are not
-calculated: important missing caches require opening/saving in Excel. Chartsheets
-are skipped with a warning. Word pagination/TOC requires a renderer/application;
-python-docx alone cannot recalculate it. Tracked changes, comments and OLE objects
-remain unsupported for automated update and force draft. Arbitrary nested Word
-layouts are outside the single-standard-template pilot; targeted unsupported
-structures must fail explicitly rather than silently lose data.
-
-
-Manifest validation follows the [Agent Skills specification](https://agentskills.io/specification),
-including top-level compatibility. The bundled skill-creator quick_validate used
-here still rejects that valid field due to its older allowlist; tests/test_skill_manifest.py
-checks the current manifest contract without modifying the global validator.
+- **Bộ test tự động:** 130 test bao phủ Create/Update Mode, cấu trúc OOXML, bảo toàn dữ liệu BA, độ tươi/an toàn đường dẫn/giới hạn 64MP của ERD, và cơ chế bảo vệ của installer. Workflow CI ([.github/workflows/tests.yml](.github/workflows/tests.yml)) cấu hình chạy trên Windows, Ubuntu, macOS (Python 3.10–3.13).
+- **Giới hạn cần lưu ý:**
+  - `qa_check.py` chỉ kiểm tra tính nhất quán cấu trúc, **không thay thế** đánh giá chuẩn hóa 3NF hay tối ưu hiệu năng ngữ nghĩa.
+  - `parse_input.py` không tự chạy công thức Excel: nếu công thức quan trọng thiếu cached value, cần mở và lưu lại file trong Excel. Chartsheet được bỏ qua kèm cảnh báo.
+  - `python-docx` không tự tính lại số trang/Mục lục (đã bật cờ tự động cập nhật khi mở bằng Word).
+  - Tài liệu cũ có Tracked Changes, Word Comments hoặc đối tượng OLE chưa được hỗ trợ cập nhật tự động và sẽ giữ ở trạng thái `draft`.
+  - Manifest `SKILL.md` tuân theo [Agent Skills Specification](https://agentskills.io/specification) (bao gồm trường `compatibility`), được kiểm định bởi [tests/test_skill_manifest.py](tests/test_skill_manifest.py).

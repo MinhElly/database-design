@@ -33,6 +33,7 @@ SKILL_FILES = (
     "references/update-mode.md",
     "references/output-contract.md",
     "scripts/__init__.py",
+    "scripts/ensure_runtime.py",
     "scripts/ir_utils.py",
     "scripts/parse_input.py",
     "scripts/qa_check.py",
@@ -171,8 +172,17 @@ def install(
             raise ValueError("Existing installation is not owned by this installer")
         previous = json.loads(marker.read_text(encoding="utf-8-sig"))
         previous_files = set(previous.get("files", {}))
-        legacy_files = set(SKILL_FILES) - {"install_skill.py", "references/output-contract.md"}
-        if previous.get("format") != 1 or previous_files not in (set(SKILL_FILES), legacy_files):
+        legacy_files_v1 = set(SKILL_FILES) - {
+            "install_skill.py",
+            "references/output-contract.md",
+            "scripts/ensure_runtime.py",
+        }
+        legacy_files_v2 = set(SKILL_FILES) - {"scripts/ensure_runtime.py"}
+        if previous.get("format") != 1 or previous_files not in (
+            set(SKILL_FILES),
+            legacy_files_v1,
+            legacy_files_v2,
+        ):
             raise ValueError("Unrecognized installation marker")
         _owned_snapshot(shared, previous["files"])
     elif check or uninstall:
@@ -242,7 +252,7 @@ def install(
         "claude_skill": str(claude),
         "claude_mode": claude_mode,
         "link_fallback_reason": link_warning,
-        "platforms": ["codex", "claude", "gemini"],
+        "platforms": ["codex", "claude", "gemini", "antigravity"],
     }
 
 

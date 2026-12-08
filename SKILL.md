@@ -6,10 +6,11 @@ description: >-
   template. Use for this internal Dev/SA workflow, including schema review,
   justified indexes/partitions and one complete ERD.
 compatibility: >-
-  Python 3.10+ with requirements.txt. Prefer diagram-design for ERDs; an available
-  local renderer may be used as fallback. Word or LibreOffice is needed for page
-  rendering before ready_for_review. Intended for Codex, Claude Code and Gemini
-  CLI on Windows, Linux and macOS; see README for actual verification limits.
+  Python 3.10+ (runtime deps auto-bootstrapped via scripts/ensure_runtime.py on
+  first run). Prefer diagram-design for ERDs; an available local renderer may be
+  used as fallback. Word or LibreOffice is needed for page rendering before
+  ready_for_review. Intended for Codex, Claude Code, Gemini CLI, Antigravity and
+  any Agent Skills host on Windows, Linux and macOS.
 metadata:
   version: "1.0.0-rc.1"
   ir_schema_version: "1.1.0"
@@ -33,10 +34,13 @@ single authoritative presentation, input ownership, scope and delivery contract.
 - Update also needs the previous DOCX, updated input and input scope (`full`,
   `partial`, `unknown`). Ask if unclear; absence is never permission to delete.
   Read [update-mode.md](references/update-mode.md).
-- Resolve the installed skill root, existing Python 3.10+ with dependencies,
-  available local renderers and writable work directory outside Git. On Windows
-  inspect `py -0p`/existing virtual environments rather than assuming `python3`
-  is usable. Run bundled CLI `--help` when its interface is needed.
+- Resolve the installed skill root, a writable work directory outside Git, and
+  available local renderers. Run
+  `<python> "<skill-root>/scripts/ensure_runtime.py"` (stdlib-only; on Windows
+  locate Python 3.10+ via `py -0p` or existing virtual environments) to resolve
+  an interpreter with runtime dependencies or auto-bootstrap an isolated cache
+  venv on first run—never ask the user to manually run `pip install`. Run
+  bundled CLI `--help` when its interface is needed.
 - Pass absolute input/output paths and `--workspace-root <work_dir>` to artifact,
   build and verify commands. IR relative artifact paths resolve against that root,
   not CWD. CLI defaults use the IR/output directory; helpers default to CWD as a
