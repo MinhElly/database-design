@@ -45,7 +45,7 @@ Naming patterns and repeated prefixes below are **heuristic signals** to trigger
 
 ## 4. Preserving Business Semantics & Denormalization Exceptions
 
-- **Suggest, never silently mutate:** Record proposed decompositions or constraint changes as `findings` (`category: "3nf"`, `auto_suggested: true`, `needs_confirmation: true`, `status: "proposed"`) with evidence and trade-offs. Never alter business semantics without confirmation.
+- **Design actively, distinguish assumptions:** In Create Mode, choose a normalized schema, candidate keys and FDs from business semantics and record technical choices as proposed/inferred with rationale; BA need not supply a finished schema. Propose decompositions and constraints within the requested design scope without representing them as source facts. Ask when competing business meanings would change the model. In Update Mode, preserve the separate approval safeguards for destructive changes. Structural checks alone never prove 3NF; explain the assumed FD basis for the assessment.
 - **Legitimate non-violations & approved exceptions:**
   - **Historical snapshots** (e.g., `unit_price`, `tax_rate`, or `customer_address` captured on an invoice/order at transaction time) carry distinct temporal semantics and are **not** 3NF violations.
   - **Intentional denormalization** (e.g., pre-aggregated balances, reporting rollups, high-read projections) should be documented using `denormalization_exception: { approved, reason, approved_by, status }` on the table or column.

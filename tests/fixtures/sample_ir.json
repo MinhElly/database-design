@@ -172,10 +172,10 @@
   "erd_diagrams": [
     {
       "id": "ERD-01",
-      "level": 2,
+      "level": 1,
       "diagram_type": "db-schema",
       "module": "orders",
-      "title": "Orders Module ERD",
+      "title": "Complete Overall ERD",
       "tables": ["public.customers", "public.orders"],
       "stub_tables": []
     }

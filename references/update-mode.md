@@ -2,6 +2,8 @@
 
 This reference guides **Step 1 (Understand)** through **Step 6 (Review)** when updating an existing **TKCSDL `.docx`** rather than creating a new specification from scratch. Update Mode shares the same six-step workflow as Create Mode.
 
+Apply the output conventions in [SKILL.md](../SKILL.md): only document Part 2 is developed; Parts 3–7 contain `N/A`; the cover has no draft label and unsupplied metadata is `chưa cấp`. These explicit changes supersede preservation of old/sample text in excluded parts. Keep the previous source unchanged and reconstruct its full baseline separately; do not silently discard source facts to pass document QA.
+
 ---
 
 ## 1. Triggers & Inputs
@@ -18,15 +20,15 @@ Activate Update Mode whenever the user supplies a previous TKCSDL `.docx` to upd
 
 ### Scenario A — Previous Design IR Is Available
 
-1. Validate the previous IR with `python -m scripts.qa_check --ir <previous_ir.json> --stage design`.
-2. Inspect the supplied previous TKCSDL `.docx` via `python -m scripts.build_docx inspect` and verify that the previous IR accurately matches the supplied document's version and tables. Never blindly trust stale or mismatched IRs.
+1. Validate the previous IR with `<python-interpreter> "<skill-root>/scripts/qa_check.py" --ir <previous_ir.json> --stage design`.
+2. Inspect the supplied previous TKCSDL `.docx` via `<python-interpreter> "<skill-root>/scripts/build_docx.py" inspect` and verify that the previous IR accurately matches the supplied document's version and tables. Never blindly trust stale or mismatched IRs.
 3. Preserve verified stable table/column identifiers.
 
 ### Scenario B — Only Previous TKCSDL DOCX Is Available
 
 1. Inspect the previous `.docx` via:
    ```bash
-   python -m scripts.build_docx inspect --template <previous_tkcsdl.docx> --output prev_doc_structure.json
+   <python-interpreter> "<skill-root>/scripts/build_docx.py" inspect --template <previous_tkcsdl.docx> --output prev_doc_structure.json
    ```
    (No embedded IR, special bookmarks, or Skill-generated metadata are required.)
 2. Reconstruct a baseline Design IR semantically from the inspected paragraphs and tables (tables, columns, types, nullability, PK/FK/unique/check constraints, indexes, partitions, ERDs, revision history, and manual notes).
@@ -63,7 +65,7 @@ Python **never** infers semantic renames. If the AI suspects a table or column r
 Run deterministic structural comparison via `scripts/diff_ir.py`:
 
 ```bash
-python -m scripts.diff_ir \
+<python-interpreter> "<skill-root>/scripts/diff_ir.py" \
   --previous previous_ir.json \
   --current updated_ir.json \
   --scope partial \
@@ -94,7 +96,7 @@ Safe copy-based update strategy (reusing `scripts/build_docx.py`):
 1. Identify managed DB design blocks separately from manually maintained content.
 2. **Never** overwrite the previous `.docx` or the original internal template.
 3. Where compatible, populate a **copy of the previous `.docx`** (preserving untouched manual sections in place); if regeneration from the internal template copy is necessary, explicitly map and transfer unaffected manual content.
-4. **Clear prior approval/sign-off** so previous signatures/dates are never presented as approval of the new version.
+4. **Clear prior approval/sign-off** so previous signatures/dates are never presented as approval of the new version. Display `chưa cấp` where new approval details have not been supplied; do not add a draft/unapproved cover stamp.
 5. Report any unsupported Word features (`tracked_changes`, `word_comments`, `embedded_ole_objects`) or untransferable sections honestly and keep the deliverable in **`draft`** status.
 6. Record key preserved manual snippets in `mapping.update_context.preserved_manual_snippets` so Document QA verifies zero silent content loss.
 
@@ -103,12 +105,15 @@ Safe copy-based update strategy (reusing `scripts/build_docx.py`):
 ## 7. Revision History & Version Management
 
 - Preserve all existing revision history rows (using `populate_table_rows` with `preserve_existing_rows: true` when updating a copy of a prior document, or passing the full preserved `revision_history` array when populating from the template).
-- Append the new version entry using confirmed version, scope, change summary, date, and author/editor—**never fabricate** author names, dates, approval status, or organization numbering rules.
+- Append one new row for the actual update: `change_location: "Chỉnh sửa"`, `change_type: "M"`, actual operation date in the user's timezone, and a bullet for each concrete change. Example: `Bảng member thêm trường decision_date: ngày quyết định`. Preserve prior rows verbatim. Use confirmed old/new document versions when provided, otherwise `N/A`; never manufacture a version, author or approval.
+- In Create Mode, the initial row is `Tạo mới` for both location and description, type `A`, with origin/old version `N/A` and new version `N/A` when no document version is supplied. Keep the description simply `Tạo mới`, without a version suffix. `build_revision_entry` in `scripts.ir_utils` constructs these values without changing old rows.
 - Keep **document version** (`metadata.version`), **Skill version** (`1.0.0-rc.1`), and **IR schema version** (`1.1.0`) clearly distinct.
 
 ---
 
 ## 8. Selective ERD Regeneration
+
+The updated delivery has one overall `level: 1`, `diagram_type: "db-schema"` ERD with all fields, final designed type bounds, keys and clear cardinality/optionality, and no stubs. Use the Word template's palette and unchanged page geometry. Replace legacy multi-diagram/foldout plans; do not enlarge the page. Reuse must include template palette and layout hashes. The legacy projection/diff helpers remain useful for baseline reconstruction.
 
 Use the deterministic ERD fingerprinting helpers via `scripts.diff_ir.plan_selective_erd_updates(previous_ir, updated_ir, ...)` (which delegates to `project_erd_scope`, `compute_erd_fingerprint`, and `can_reuse_erd_artifact`):
 

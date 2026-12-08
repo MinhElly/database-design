@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -115,43 +116,106 @@ def extract_table_pk_columns(table: dict[str, Any]) -> list[str]:
     return [c["name"] for c in table.get("columns", []) if c.get("is_pk")]
 
 
+def format_data_type(column: dict[str, Any]) -> str:
+    """Present final designed bounds; native/fixed types need no length annotation."""
+    dtype = str(column.get("data_type") or "chưa cấp").strip()
+    if re.search(r"\([^)]*\)", dtype):
+        return dtype
+    base = dtype.lower()
+    precision, scale = column.get("precision"), column.get("scale")
+    if base in {"decimal", "numeric", "number"}:
+        p = precision if precision is not None else "chưa cấp"
+        s = scale if scale is not None else "chưa cấp"
+        return f"{dtype}({p},{s})"
+    length = column.get("length")
+    if base in {"char", "varchar", "nchar", "nvarchar", "character varying",
+                "character", "binary", "varbinary"}:
+        return f"{dtype}({length if length is not None else 'chưa cấp'})"
+    return f"{dtype} (độ dài: {length})" if length is not None else dtype
+
+
+def build_revision_entry(
+    *,
+    mode: str,
+    operation_date: str,
+    changes: list[str] | None = None,
+    old_version: str | None = None,
+    new_version: str | None = None,
+    change_source: str | None = None,
+) -> dict[str, str]:
+    """Create a row without mutating history or manufacturing a document version.
+
+    The caller supplies the actual operation date in the user's timezone. This
+    date is not a sign-off date. Changes are concise business descriptions, not SQL.
+    """
+    if mode not in {"create", "update"}:
+        raise ValueError("mode must be create or update")
+    if not operation_date.strip():
+        raise ValueError("operation_date must be the actual operation date")
+    clean_changes = [str(c).strip().lstrip("- ") for c in (changes or []) if str(c).strip()]
+    if mode == "update" and not clean_changes:
+        raise ValueError("An update revision requires at least one actual change")
+    return {
+        "change_date": operation_date,
+        "change_location": "Tạo mới" if mode == "create" else "Chỉnh sửa",
+        "change_type": "A" if mode == "create" else "M",
+        "change_source": "N/A" if mode == "create" else (change_source or "N/A"),
+        "old_version": "N/A" if mode == "create" else (old_version or "N/A"),
+        "change_desc": "Tạo mới" if mode == "create" else "\n".join(
+            f"- {change}" for change in clean_changes
+        ),
+        "new_version": new_version or "N/A",
+    }
+
+
+def relationship_multiplicity(table: dict[str, Any], fk: dict[str, Any]) -> dict[str, str]:
+    """Derive maxima/child-to-parent optionality from physical keys/nullability.
+
+    A mandatory FK never establishes that every parent must have a child.
+    """
+    cols = set(fk["columns"])
+    lookup = {c["name"]: c for c in table.get("columns", [])}
+    nulls = [lookup.get(name, {}).get("nullable") for name in cols]
+    parent_count = "1" if nulls and all(n is False for n in nulls) else (
+        "0..1" if any(n is True for n in nulls) else "unknown"
+    )
+    keys = [set(extract_table_pk_columns(table))]
+    keys.extend(set(u.get("columns") or []) for u in
+                (table.get("constraints") or {}).get("unique_constraints") or [])
+    keys.extend({c["name"]} for c in table.get("columns", []) if c.get("unique"))
+    unique_fk = any(key and key <= cols for key in keys)
+    return {"referenced_per_source": parent_count,
+            "sources_per_referenced": "0..1" if unique_fk else "0..N"}
+
+
+def sql_data_type(column: dict[str, Any]) -> str:
+    """Combine supplied SQL bounds for validation/diffing, without display markers."""
+    dtype = column["data_type"].strip()
+    if "(" in dtype:
+        return dtype
+    base = dtype.lower()
+    if base in {"decimal", "numeric", "number"} and column.get("precision") is not None:
+        params = str(column["precision"])
+        if column.get("scale") is not None:
+            params += f",{column['scale']}"
+        return f"{dtype}({params})"
+    if base in {"char", "varchar", "nchar", "nvarchar", "character varying",
+                "character", "binary", "varbinary"} and column.get("length") is not None:
+        return f"{dtype}({column['length']})"
+    return dtype
+
+
 def project_erd_scope(ir: dict[str, Any], erd_entry: dict[str, Any]) -> dict[str, Any]:
     """Build a deterministic, read-only Design IR projection for a single ERD entry.
 
-    Level 1 projects modules, table identities, and declared relationships.
-    Level 2 projects full table/column/key/index definitions for `tables` and
-    key-only stub definitions for `stub_tables`.
+    Both levels project every field and supplied type bound. Legacy Level 2/stub
+    entries can still be inspected for baseline reconstruction, but delivery
+    requires one complete Level 1 overview without stubs.
     """
     tables_by_key = {table_key(t): t for t in ir.get("tables", [])}
     level = int(erd_entry.get("level", 2))
     full_refs = sorted(set(erd_entry.get("tables") or []))
     stub_refs = sorted(set(erd_entry.get("stub_tables") or []))
-
-    if level == 1:
-        overview_tables: list[dict[str, Any]] = []
-        for tkey in full_refs:
-            tbl = tables_by_key.get(tkey)
-            if not tbl:
-                continue
-            overview_tables.append(
-                {
-                    "table_key": tkey,
-                    "module": tbl.get("module"),
-                    "pk_columns": extract_table_pk_columns(tbl),
-                    "foreign_keys": extract_table_foreign_keys(tbl),
-                }
-            )
-        return {
-            "level": 1,
-            "modules": sorted(
-                [
-                    {"name": m["name"], "description": m.get("description")}
-                    for m in ir.get("modules") or []
-                ],
-                key=lambda m: m["name"],
-            ),
-            "tables": overview_tables,
-        }
 
     full_tables_proj: list[dict[str, Any]] = []
     for tkey in full_refs:
@@ -167,6 +231,7 @@ def project_erd_scope(ir: dict[str, Any], erd_entry: dict[str, Any]) -> dict[str
                     {
                         "name": c["name"],
                         "data_type": c["data_type"],
+                        "data_type_with_length": format_data_type(c),
                         "nullable": c.get("nullable"),
                         "unique": c.get("unique"),
                         "is_pk": c.get("is_pk"),
@@ -176,7 +241,10 @@ def project_erd_scope(ir: dict[str, Any], erd_entry: dict[str, Any]) -> dict[str
                     for c in tbl.get("columns", [])
                 ],
                 "pk_columns": extract_table_pk_columns(tbl),
-                "foreign_keys": extract_table_foreign_keys(tbl),
+                "foreign_keys": [
+                    {**fk, "multiplicity": relationship_multiplicity(tbl, fk)}
+                    for fk in extract_table_foreign_keys(tbl)
+                ],
                 "unique_constraints": (tbl.get("constraints") or {}).get("unique_constraints")
                 or [],
                 "indexes": [
@@ -216,7 +284,7 @@ def project_erd_scope(ir: dict[str, Any], erd_entry: dict[str, Any]) -> dict[str
         )
 
     return {
-        "level": 2,
+        "level": level,
         "tables": full_tables_proj,
         "stub_tables": stub_tables_proj,
     }
@@ -239,21 +307,47 @@ def compute_erd_fingerprint(
         "title": erd_entry.get("title"),
         "caption": erd_entry.get("caption"),
         "scope": project_erd_scope(ir, erd_entry),
-        "brand_profile": brand_profile,
-        "layout_config": layout_config,
+        "brand_profile": brand_profile if brand_profile is not None else ir.get("brand_profile"),
+        "layout_config": layout_config if layout_config is not None else ir.get("layout_config"),
         "renderer_version": renderer_version,
     }
     return compute_content_hash(payload)
 
 
+def resolve_workspace_path(
+    raw_path: str | Path,
+    workspace_root: Path | None = None,
+) -> Path:
+    """Resolve an artifact path relative to `workspace_root` when non-anchored.
+
+    Relative paths resolve against `workspace_root` when provided; absolute or
+    drive/root-anchored paths are preserved as-is. Callers must still verify
+    boundary containment via `is_safe_workspace_path` before reading or writing.
+    """
+    candidate = Path(str(raw_path))
+    if (
+        workspace_root is not None
+        and not candidate.is_absolute()
+        and not candidate.drive
+        and not candidate.root
+    ):
+        return Path(workspace_root).resolve() / candidate
+    return candidate
+
+
 def is_safe_workspace_path(path: Path, workspace_root: Path | None) -> bool:
-    """Verify `path` resolves inside `workspace_root` when a workspace boundary is given."""
+    """Verify `path` resolves inside `workspace_root` when a workspace boundary is given.
+
+    Resolves both paths fully so parent traversals (`..`), symlinks, and
+    junctions escaping `workspace_root` are rejected.
+    """
     if workspace_root is None:
         return True
     try:
-        path.resolve().relative_to(workspace_root.resolve())
+        candidate = resolve_workspace_path(path, workspace_root)
+        candidate.resolve().relative_to(Path(workspace_root).resolve())
         return True
-    except ValueError:
+    except (ValueError, OSError, RuntimeError):
         return False
 
 
@@ -272,7 +366,7 @@ def can_reuse_erd_artifact(
     if not image_raw:
         return False, "missing_image_path"
 
-    img_path = Path(str(image_raw))
+    img_path = resolve_workspace_path(image_raw, workspace_root)
     if not is_safe_workspace_path(img_path, workspace_root):
         return False, "image_path_outside_workspace"
     if not img_path.is_file():
@@ -280,7 +374,7 @@ def can_reuse_erd_artifact(
 
     spec_raw = erd_entry.get("spec_path")
     if spec_raw:
-        spec_path = Path(str(spec_raw))
+        spec_path = resolve_workspace_path(spec_raw, workspace_root)
         if not is_safe_workspace_path(spec_path, workspace_root):
             return False, "spec_path_outside_workspace"
         if not spec_path.is_file():

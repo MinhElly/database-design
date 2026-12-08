@@ -1,6 +1,9 @@
-[build-system]
-requires = ["setuptools>=68.0"]
-build-backend = "setuptools.build_meta"
+# Packaging model: Portable Skill Directory + Python Runtime Dependencies.
+# This Skill is distributed as a self-contained directory (SKILL.md, scripts/,
+# references/, assets/, requirements.txt) and invoked directly via
+# `<python-interpreter> "<skill-root>/scripts/<script>.py" ...`.
+# Do NOT install this repository into site-packages via `pip install .`:
+# `pyproject.toml` holds project metadata, dependency specs, and pytest/ruff config.
 
 [project]
 name = "tkcsdl-skill"

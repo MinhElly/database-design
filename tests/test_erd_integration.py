@@ -96,6 +96,7 @@ def _multi_module_ir() -> dict[str, Any]:
                             "name": "chk_orders_amount",
                             "columns": ["amount"],
                             "expression": "amount >= 0",
+                            "description": "Số tiền không được âm.",
                         }
                     ],
                 },
@@ -195,13 +196,25 @@ def _build_template_with_cover_art_and_erd_block(path: Path, cover_png: Path) ->
     return path
 
 
-def test_single_and_multi_module_erd_coverage_and_composite_fk() -> None:
-    # Multi-module with valid Level 1 + Level 2 + cross-module composite FK stub passes delivery QA
+def test_legacy_erd_design_coverage_and_single_overall_delivery() -> None:
+    # Legacy baselines can be inspected, but cannot be delivered as multiple diagrams.
     ir = _multi_module_ir()
-    report = qa_check.evaluate_qa(ir, stage="delivery")
+    report = qa_check.evaluate_qa(ir, stage="design")
     assert report.passed
     assert report.errors == []
     assert report.warnings == []
+
+    legacy_delivery = qa_check.evaluate_qa(ir, stage="delivery")
+    assert "QA-ERD-COUNT" in {e.code for e in legacy_delivery.errors}
+    overall_ir = copy.deepcopy(ir)
+    overall_ir["erd_diagrams"] = [overall_ir["erd_diagrams"][0]]
+    overall_ir["erd_diagrams"][0]["diagram_type"] = "db-schema"
+    assert qa_check.evaluate_qa(overall_ir, stage="delivery").passed
+
+    # Full table coverage is required even for an overall diagram.
+    overall_ir["erd_diagrams"][0]["tables"] = ["sales.orders"]
+    incomplete = qa_check.evaluate_qa(overall_ir, stage="delivery")
+    assert {"QA-ERD-COVERAGE", "QA-ERD-FK-COVERAGE"} <= {e.code for e in incomplete.errors}
 
     # Missing cross-module stub causes QA-ERD-FK-COVERAGE error!
     missing_stub_ir = copy.deepcopy(ir)
@@ -346,20 +359,20 @@ def test_erd_artifact_qa_detects_missing_corrupt_stale_and_unsafe_paths(tmp_path
     assert "QA-ERD-PNG-MISSING" in codes2
 
 
-def test_multiple_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
+def test_single_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
     tmp_path: Path,
 ) -> None:
     cover_png = _make_png(tmp_path / "cover_logo.png", 300, 120, (30, 58, 138))
     tpl = _build_template_with_cover_art_and_erd_block(tmp_path / "tpl.docx", cover_png)
     inspection = build_docx.inspect_template(tpl)
 
-    # Create 3 distinct valid PNGs (wide overview, standard CRM, very tall Sales to test height fit)
+    # One overall figure, containing both modules, embedded once.
     erd0_png = _make_png(tmp_path / "erd0.png", 2400, 1200, (245, 245, 245))
-    erd1_png = _make_png(tmp_path / "erd1.png", 1200, 800, (240, 244, 248))
-    erd2_png = _make_png(tmp_path / "erd2.png", 800, 2400, (248, 244, 240))
 
     ir = _multi_module_ir()
-    for erd, png in zip(ir["erd_diagrams"], (erd0_png, erd1_png, erd2_png), strict=True):
+    ir["erd_diagrams"] = [ir["erd_diagrams"][0]]
+    ir["erd_diagrams"][0]["diagram_type"] = "db-schema"
+    for erd, png in zip(ir["erd_diagrams"], (erd0_png,), strict=True):
         erd["image_path"] = str(png)
         erd["content_hash"] = ir_utils.compute_erd_fingerprint(
             ir, erd, renderer_version="diagram-design@2.6"
@@ -485,24 +498,26 @@ def test_multiple_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
     )
     assert rep_ready.passed
     assert rep_ready.document_status == "ready_for_review"
-    assert len(rep_ready.embedded_erd_blocks) == 3
+    assert len(rep_ready.embedded_erd_blocks) == 1
     assert all(b["has_drawing_in_block"] for b in rep_ready.embedded_erd_blocks)
 
     # Verify page width & aspect ratio constraints on wide and tall images
     wide_blk = rep_ready.embedded_erd_blocks[0]
-    tall_blk = rep_ready.embedded_erd_blocks[2]
     wide_ratio = wide_blk["embedded_width_inches"] / wide_blk["embedded_height_inches"]
-    tall_ratio = tall_blk["embedded_width_inches"] / tall_blk["embedded_height_inches"]
     assert wide_blk["embedded_width_inches"] <= wide_blk["available_width_inches"]
     assert abs(wide_ratio - 2.0) < 0.02
-    assert abs(tall_ratio - (1 / 3)) < 0.02
+    tall_w, tall_h = build_docx._fit_image_dimensions_inches(
+        800, 2400, avail_w=6.0, avail_h=9.0
+    )
+    assert tall_w <= 6.0 and tall_h <= 9.0
+    assert abs(tall_w / tall_h - (1 / 3)) < 0.02
 
-    # Verify cover artwork AND all 3 ERDs exist in output DOCX drawings (1 cover + 3 ERDs = 4)
+    # The original cover artwork and exactly one ERD must exist in output.
     out_doc = Document(str(out_ready))
     drawings_count, img_hashes = build_docx._collect_embedded_image_hashes(out_doc)
-    assert drawings_count == 4
+    assert drawings_count == 2
     assert ir_utils.compute_file_sha256(cover_png) in img_hashes
-    for png in (erd0_png, erd1_png, erd2_png):
+    for png in (erd0_png,):
         assert ir_utils.compute_file_sha256(png) in img_hashes
 
     # Case C: Omitted CHECK constraint & partition cannot silently escape QA!

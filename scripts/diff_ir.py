@@ -26,16 +26,22 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from scripts.ir_utils import (
+if __package__ in {None, ""}:
+    _skill_root = str(Path(__file__).resolve().parent.parent)
+    if sys.path[:1] != [_skill_root]:
+        sys.path.insert(0, _skill_root)
+
+from scripts.ir_utils import (  # noqa: E402
     can_reuse_erd_artifact,
     compute_erd_fingerprint,
     extract_table_foreign_keys,
     extract_table_pk_columns,
     load_json,
     save_json,
+    sql_data_type,
     table_key,
 )
-from scripts.qa_check import _normalize_sql_type, evaluate_qa
+from scripts.qa_check import _normalize_sql_type, evaluate_qa  # noqa: E402
 
 DIFF_VERSION = "1.0.0"
 InputScope = Literal["full", "partial", "unknown"]
@@ -616,15 +622,16 @@ def diff_ir(
         for pname, cname in col_pairs:
             pc = pcols[pname]
             cc = ccols[cname]
-            if pc["data_type"] != cc["data_type"]:
-                risky, reason = _assess_type_change_risk(pc["data_type"], cc["data_type"])
+            previous_type, current_type = sql_data_type(pc), sql_data_type(cc)
+            if previous_type != current_type:
+                risky, reason = _assess_type_change_risk(previous_type, current_type)
                 _record(
                     target_table=curr_k,
                     target_column=cname,
                     category="column_type_changed",
                     change_class="physical_schema",
-                    previous_value=pc["data_type"],
-                    updated_value=cc["data_type"],
+                    previous_value=previous_type,
+                    updated_value=current_type,
                     potentially_breaking=risky,
                     breaking_reason=reason,
                     source_evidence=cc.get("sources"),
@@ -1071,4 +1078,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     main()

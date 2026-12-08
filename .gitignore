@@ -80,3 +80,8 @@ diagrams/
 .cache/
 *.log
 tests/tmp/
+
+# Generated project-local Skill installation (rebuild with install_skill.py)
+/.agents/skills/database-design/
+/.agents/skills/.database-design-install.json
+/.claude/skills/database-design/

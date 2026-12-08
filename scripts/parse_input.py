@@ -21,7 +21,12 @@ from pathlib import Path
 from typing import Any
 from xml.etree.ElementTree import ParseError
 
-from scripts.ir_utils import compute_file_sha256, save_json
+if __package__ in {None, ""}:
+    _skill_root = str(Path(__file__).resolve().parent.parent)
+    if sys.path[:1] != [_skill_root]:
+        sys.path.insert(0, _skill_root)
+
+from scripts.ir_utils import compute_file_sha256, save_json  # noqa: E402
 
 RAW_INPUT_VERSION = "1.0.0"
 SUPPORTED_EXTENSIONS = {".xlsx", ".xlsm"}
@@ -531,4 +536,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # Agent tools capture pipes; Windows locale encodings may reject Unicode paths.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     main()

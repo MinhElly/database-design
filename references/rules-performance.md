@@ -2,7 +2,7 @@
 
 This reference guides **Step 2 (Design)** for physical database design recommendations.
 
-**Core Principle:** Physical design decisions depend on target DBMS/version, query patterns, data volume, growth, write overhead, and retention. Do **not** equate general best practices with mandatory requirements unless backed by project standards. Mark DBMS- or workload-dependent choices as `status: "pending_confirmation"` when required context is missing.
+**Core Principle:** BA input is not expected to specify physical tuning. The designer selects appropriate types/bounds, keys, indexes and whether partitioning is warranted. Use supplied facts and reasonable, explicit assumptions about access paths; document rationale and `status: "proposed"` rather than emitting `chưa cấp`. Do not present estimated volumes, retention or business rules as source facts. Reserve `pending_confirmation` for a material ambiguity that the available context cannot resolve.
 
 **Responsibility split:**
 - **AI Agent:** Evaluates DBMS capabilities, workload patterns, index selectivity, composite ordering, partitioning rationale, and project naming standards.
@@ -14,7 +14,7 @@ This reference guides **Step 2 (Design)** for physical database design recommend
 
 Before finalizing physical design, inspect `ir.target_dbms`, `ir.target_dbms_version`, `ir.workload_context`, and `table.workload`:
 
-- **Target DBMS & Version:** If `target_dbms` is `null` or `"unknown"`, continue logical design, avoid DBMS-specific DDL assumptions (do not silently assume PostgreSQL), and mark physical recommendations pending.
+- **Target DBMS & Version:** Prefer an existing project target. If none is supplied, select a suitable target for this design and explicitly record `design_context.target_dbms_status: "proposed"` and the reason. The choice must be visible in the delivery explanation; do not silently equate it with an approved deployment. Ask when established deployment constraints conflict or could change the design materially.
 - **Workload & Volume:** Consider access pattern (OLTP vs OLAP vs mixed), read/write ratio, key filter/join/sort queries, estimated row count, growth rate, and retention/archival policy.
 - **Internal Standards:** Respect `workload_context.naming_convention` and project-specific standards over generic defaults.
 
@@ -28,11 +28,22 @@ Before finalizing physical design, inspect `ir.target_dbms`, `ir.target_dbms_ver
 | `RPERF-02` | **FK / Referenced Key Type Compatibility** | Every FK column must match a compatible data type and precision/length with its referenced PK/UNIQUE column (verified structurally by `scripts/qa_check.py` when determinable). |
 | `RPERF-03` | **Precision & Domain Sizing** | Flag generic unbounded strings where bounded domains apply and floating-point types (`FLOAT`/`DOUBLE`) used for exact monetary/financial quantities where fixed-point `DECIMAL(p, s)` / `NUMERIC(p, s)` is required. |
 
+### Resolving technical omissions
+
+- For each attribute, consider domain, valid values, Unicode, expected maximum and lifecycle. Select VARCHAR/CHAR bounds and DECIMAL precision/scale; explain the choice in column `design_rationale`. Avoid one arbitrary length for every string. Preserve a supplied bound unless a justified correction is explicitly proposed.
+- Native UUID, integers, BOOLEAN, DATE/TIMESTAMP and TEXT do not require a fabricated SQL length. The Word and ERD projections use the same final type.
+- Design PKs from stable identifiers/candidate keys and FKs from ownership and explicit/semantic relationships; names alone are insufficient. Align FK types with target keys. Avoid redundant UNIQUE/index entries already covered by the PK.
+- Infer index candidates from the BA's searches, filters, lists, joins and ordering. `Filterable=x` is a useful access clue, not an instruction to index every field. State assumed query patterns, consider composite prefixes and write cost, and include only justified candidates.
+- Evaluate partitioning rather than demanding a BA partition specification. Prefer no partition when scale, pruning and lifecycle evidence do not justify it; record the decision/rationale in QA. Propose partitioning only with clearly labelled workload/retention assumptions and DBMS constraint compatibility. Never invent measured row counts or retention commitments.
+- Keep physical `nullable` separate from `input_required`. PK implementation is NOT NULL; the Word Nullable column still shows N only for explicit BA required/NOT NULL evidence.
+
 ---
 
 ## 3. Indexing (`RPERF-04` .. `RPERF-07`)
 
 Every recommended index in `table.indexes` must include a concise `reason` citing the query, join, uniqueness, or lock-avoidance rationale.
+
+If no justified index is proposed or supplied, keep `indexes` empty and leave the DOCX index table data cells blank (including numbering). Retain the table and headers; do not add `N/A`, `chưa cấp`, or an explanation row. In TKCSDL output, only Part 2 is developed; do not create physical-design deliverables in excluded Parts 3–7.
 
 | Rule ID | Check | Context-Aware Guidance |
 | :--- | :--- | :--- |
@@ -45,11 +56,11 @@ Every recommended index in `table.indexes` must include a concise `reason` citin
 
 ## 4. Physical Table Partitioning & Retention (`RPERF-08`)
 
-> **Distinction:** Physical table partitioning (storage-level range/hash/list splits) is completely separate from **ERD splitting** (visual diagram grouping in [rules-erd-partition.md](./rules-erd-partition.md)).
+> **Distinction:** Physical table partitioning is a storage decision, independent of ERD layout. TKCSDL delivery uses one complete overall ERD as specified in [rules-erd-partition.md](./rules-erd-partition.md).
 
 | Rule ID | Check | Context-Aware Guidance |
 | :--- | :--- | :--- |
-| `RPERF-08` | **Justified Partitioning & Retention** | Do **not** recommend partitioning solely because a table is large or flagged `is_high_volume`. Propose `table.partition` only when justified by a combination of: (1) high volume/growth, (2) dominant partition-pruning query predicates (e.g., date/time range or tenant key), (3) lifecycle/retention operations (dropping/archiving old partitions), and (4) target DBMS support (including PK/unique constraint alignment with partition keys). Always document `reason` and `retention`, or mark `status: "pending_confirmation"` if volume/query/retention data is missing. |
+| `RPERF-08` | **Justified Partitioning & Retention** | Evaluate volume/growth, pruning queries, lifecycle/retention and DBMS constraints. Choose no partition with rationale when benefits are not established. If proposing partitions under estimated workload, explicitly label assumptions and document `reason`, key/unique compatibility and any unresolved retention policy. Missing BA tuning input is not automatically a blocker; ask only when an actual lifecycle/business decision is needed. |
 
 ---
 

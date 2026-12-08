@@ -47,12 +47,23 @@
     "target_dbms": {
       "type": ["string", "null"],
       "enum": ["postgresql", "mysql", "sqlserver", "oracle", "sqlite", "generic", "unknown", null],
-      "description": "Target DBMS identifier. Leave null or 'unknown' when not confirmed; do not silently assume PostgreSQL."
+      "description": "Design target DBMS. If selected by the designer rather than supplied, record proposed status and rationale in design_context; do not claim deployment approval."
     },
     "target_dbms_version": {
       "type": ["string", "null"],
       "description": "Target DBMS version (e.g., '16', '8.0', '2022', '19c'), or null when unknown."
     },
+    "design_context": {
+      "type": "object",
+      "description": "Designer decisions and assumptions, distinct from BA-supplied facts.",
+      "properties": {
+        "target_dbms_status": { "$ref": "#/$defs/confirmation_status" },
+        "rationale": { "type": "string" },
+        "assumptions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "brand_profile": { "type": "object", "description": "Template-derived palette/font roles and source template SHA-256 used by the ERD fingerprint." },
+    "layout_config": { "type": "object", "description": "ERD layout within existing template page dimensions; no foldouts or geometry changes without prior user approval." },
     "sources": {
       "type": "array",
       "description": "Top-level input files and artifacts inspected to construct this IR.",
@@ -174,7 +185,12 @@
               "properties": {
                 "name": { "type": "string", "minLength": 1 },
                 "data_type": { "type": "string", "minLength": 1 },
+                "length": { "type": ["integer", "string", "null"], "description": "Final supplied or designer-selected bound. Record rationale/status for a technical choice absent from BA input; native/fixed types do not require artificial lengths." },
+                "precision": { "type": ["integer", "null"], "minimum": 1 },
+                "scale": { "type": ["integer", "null"], "minimum": 0 },
                 "nullable": { "type": "boolean", "default": true },
+                "input_required": { "type": "boolean", "description": "True only when BA explicitly states Required/NOT NULL, with sources. Drives N-or-empty Word presentation independently of physical nullable." },
+                "design_rationale": { "type": "string", "description": "Reason for designer-selected type/bounds or other technical choices; retained in IR/QA, not inserted above tables." },
                 "unique": { "type": "boolean", "default": false },
                 "is_pk": { "type": "boolean", "default": false },
                 "is_fk": { "type": "boolean", "default": false },

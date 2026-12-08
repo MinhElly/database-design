@@ -4,7 +4,7 @@ This reference guides **Step 1 (Understand)** when extracting Excel workbooks vi
 
 > **Real Workbook Compatibility Notes (Sanitized):** `scripts/parse_input.py` has been verified against a real internal multi-sheet `Input CSDL` workbook without hardcoding its sheet names or layout. Key structural patterns observed (never assumed universal):
 > - **Multi-section overview sheets:** A single overview tab may stack multiple sections vertically (header banner, conventions, revision log, table catalog with internal hyperlinks and dynamic `COUNTA`/`INDIRECT` formulas, and a relationship matrix with cardinality dropdowns) starting at an offset column rather than `A1`.
-> - **One-sheet-per-table & dropdown conventions:** Individual table sheets may use dropdown `data_validations` for generic SQL types without explicit length/precision (e.g., `VARCHAR`, `DECIMAL`) and `"x"` checkmarks for boolean flags (such as Required or Filterable). Leave missing lengths/precision explicitly `pending_confirmation` instead of inventing arbitrary bounds.
+> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds are normal BA input. Preserve them in Raw Input, then choose appropriate length/precision in Design IR using business semantics and record the rationale/status. Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
 > - **Pre-filled blank template tabs:** A template worksheet for new tables may contain pre-filled row-numbering formulas (`=IF(...,"",ROW()-...)`), so `is_empty` is `false` even though zero business fields are populated. Identify and skip unfilled template tabs by inspecting their content, never by `is_empty` alone.
 > - **Inline prose keys:** Primary/foreign/unique semantics may appear inside business description text or a separate relationship matrix rather than a dedicated `Key` column.
 
@@ -28,7 +28,7 @@ No separate JSON Schema file is maintained for Raw Input JSON because `scripts/p
 Run deterministic extraction first:
 
 ```bash
-python -m scripts.parse_input --input <workbook.xlsx> --output <raw_input.json>
+<python-interpreter> "<skill-root>/scripts/parse_input.py" --input <workbook.xlsx> --output <raw_input.json>
 ```
 
 Optional `--sheet <name>` (repeatable) restricts output to specific tabs; omitting `--sheet` extracts **all** worksheets in original tab order without discarding unknown, hidden, or empty sheets.
@@ -138,7 +138,7 @@ Inspect every sheet's `visibility`, `is_empty`, `used_range`, top rows, merged t
   - Nullability: `Null`, `Nullable`, `Bắt buộc`, `Required`, `NOT NULL`
   - Keys & refs: `Khóa`, `Key`, `PK`, `FK`, `Unique`, `Tham chiếu`, `FK Ref`, `Referenced Table`
   - Meaning & rules: `Mô tả`, `Diễn giải`, `Description`, `Ghi chú`, `Notes`, `Default`, `Mặc định`, `Constraint`, `Ràng buộc`
-  - Resolve boolean checkmarks (`x`, `X`, `Y`/`N`, `Có`/`Không`, `TRUE`/`FALSE`) and unparameterized dropdown types (`VARCHAR`, `DECIMAL` without length/precision) carefully, flagging missing type bounds as `pending_confirmation`.
+  - Resolve boolean flags according to the header's meaning: Required=Y or Nullable=N explicitly means `input_required: true`. Store designed physical `nullable` separately. Choose bounds for unparameterized types during design; do not copy a generic dropdown type into an unfinished physical specification.
 
 ### 3.3. Interpret Formatting, Comments, Formulas & Data Validations
 
@@ -155,10 +155,12 @@ Use the Design IR's `confirmation_status` enum consistently:
 
 - **`confirmed`:** Explicitly stated in the Excel workbook (or confirmed stakeholder spec) with verifiable `sources` coordinates.
 - **`inferred`:** Deduced from UI mockups, naming conventions, indirect notes, or cross-sheet hints (also set `needs_confirmation: true` where supported).
-- **`proposed`:** AI-designed additions not present in raw inputs (e.g., surrogate PK, normalized child table, recommended index or partition; also set `auto_suggested: true`).
+- **`proposed`:** Designer-selected technical choices absent from BA input (PK/FK, normalized child tables, type bounds, defaults, indexes, partition decisions or DBMS target). These choices are part of the requested design; record rationale and `auto_suggested: true` without waiting for BA to supply technical specifications.
 - **`pending_confirmation`:** Incomplete, ambiguous, or DBMS/workload-dependent decisions awaiting stakeholder sign-off.
 
-**Never invent business rules or missing database facts.** If target DBMS, schema namespace, column precision, retention policy, or volume estimates are absent from inputs, leave them explicitly unknown (`target_dbms: "unknown"`, `schema: null`) and document the gap.
+**Do not fabricate business facts. Do perform technical design.** Preserve source values separately and select defensible technical parameters under the requested design scope. Use `design_context` for the proposed DBMS, assumptions and rationale, and `design_rationale` on columns for selected bounds. Estimated workloads must be labelled assumptions, never reported as measurements. Ask only when a business ambiguity or compatibility requirement cannot be safely resolved from context.
+
+Use `chưa cấp` for unknown organizational metadata, not as a substitute for a technical choice. Display final designed SQL bounds using the shared formatter; no artificial storage-length marker for native/fixed types. Nullable is N only for `input_required: true`, otherwise empty. An absent FK and false/unknown Unique are empty. Keep traceability in `sources`/QA and report the input files in chat, not at the start of every table. The change-log operation date can use the actual execution date in the user's timezone; it is not a sign-off date.
 
 ### 3.5. Preserve Source Traceability in Design IR
 
@@ -189,5 +191,5 @@ When information is missing, duplicated, or conflicting across sheets or mockups
 2. Record a structured item in `ir.findings` referencing all conflicting `sources` locations.
 3. Explicitly assess and state whether the uncertainty is:
    - **Blocking logical design** (e.g., contradictory entity ownership, missing column types/meanings that prevent modeling, unresolvable FK target).
-   - **Blocking physical design only** (e.g., unknown `target_dbms`, missing workload/volume/retention → proceed with logical design, mark physical decisions `pending_confirmation`, label deliverable **Draft**).
+   - **Technical design responsibility** (generic types, absent PK/FK/index/partition/DBMS details → develop a reasoned proposed physical design and label assumptions). A real deployment compatibility conflict can block finalization; ordinary BA omissions do not.
    - **Non-blocking / advisory** (e.g., minor description mismatch between catalog and detail sheet → adopt the more specific source as working value and flag for stakeholder confirmation).

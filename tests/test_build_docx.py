@@ -433,9 +433,17 @@ def test_end_to_end_build_with_representative_ir_preserves_formatting_and_draft_
     assert "[ERD chờ sinh ở Phase 4]" in full_text
 
     # Composite PK, FK, CHECK constraint, index with rationale, partition, denormalization exception
-    assert "pk_order_items (order_id, line_no)" in full_text
-    assert "fk_orders_customers: (customer_id) -> customers(customer_id)" in full_text
-    assert "chk_order_items_quantity: quantity > 0" in full_text
+    assert "Khóa chính (PK): order_id, line_no" in full_text
+    assert "customer_id -> customers.customer_id" in full_text
+    assert "pk_order_items" not in full_text
+    assert "fk_orders_customers" not in full_text
+    quantity_rule = next(
+        chk["description"] for table in ir["tables"]
+        for chk in (table.get("constraints") or {}).get("check_constraints", [])
+        if chk.get("name") == "chk_order_items_quantity"
+    )
+    assert quantity_rule in full_text
+    assert "CHECK (" not in full_text and "UNIQUE (" not in full_text
     assert "idx_orders_customer_id" in full_text
     expected_part = "Strategy: range; Keys: order_date; Granularity: monthly; Retention: 7 years"
     assert expected_part in full_text

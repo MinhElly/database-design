@@ -20,12 +20,19 @@ from typing import Any, Literal
 
 import jsonschema
 
-from scripts.ir_utils import (
+if __package__ in {None, ""}:
+    _skill_root = str(Path(__file__).resolve().parent.parent)
+    if sys.path[:1] != [_skill_root]:
+        sys.path.insert(0, _skill_root)
+
+from scripts.ir_utils import (  # noqa: E402
     extract_table_foreign_keys,
     extract_table_pk_columns,
     format_table_ref,
     is_safe_workspace_path,
     load_json,
+    resolve_workspace_path,
+    sql_data_type,
     table_key,
     validate_ir_schema,
 )
@@ -578,8 +585,8 @@ def _validate_fk_reference(
 
     # Type compatibility when determinable
     for src_col, ref_col in zip(src_cols, ref_cols, strict=True):
-        src_type = columns_by_name[src_col]["data_type"]
-        tgt_type = ref_table_cols[ref_col]["data_type"]
+        src_type = sql_data_type(columns_by_name[src_col])
+        tgt_type = sql_data_type(ref_table_cols[ref_col])
         status, msg = _check_type_compatibility(src_type, tgt_type)
         if status == "error":
             report.add_error(
@@ -661,8 +668,28 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
 
     # Pass 3: ERD structural metadata checks (stage-aware)
     erd_diagrams = ir.get("erd_diagrams") or []
-    level1_erds = [d for d in erd_diagrams if d.get("level") == 1]
-    level2_erds = [d for d in erd_diagrams if d.get("level") == 2]
+    # Legacy multi-diagram baselines remain inspectable at design stage. New
+    # deliveries must contain a single overall diagram with full field detail.
+    detailed_erds = [
+        d for d in erd_diagrams if d.get("diagram_type") == "db-schema" or d.get("level") == 2
+    ]
+    if stage == "delivery" and erd_diagrams:
+        if len(erd_diagrams) != 1:
+            report.add_error(
+                "QA-ERD-COUNT", "ir.erd_diagrams",
+                "Delivery requires exactly one complete overall ERD.",
+            )
+        for erd in erd_diagrams:
+            if erd.get("level") != 1 or erd.get("diagram_type") != "db-schema":
+                report.add_error(
+                    "QA-ERD-OVERVIEW", f"erd.{erd.get('id')}",
+                    "The overall ERD must use level 1 and diagram_type 'db-schema'.",
+                )
+            if erd.get("stub_tables"):
+                report.add_error(
+                    "QA-ERD-STUB-NOT-ALLOWED", f"erd.{erd.get('id')}",
+                    "All tables must be full definitions in the overall ERD; no stubs.",
+                )
     if erd_diagrams:
         report.checked_artifacts.append("erd_metadata")
         for erd in erd_diagrams:
@@ -683,7 +710,7 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                         f"erd.{erd_id}",
                         f"ERD '{erd_id}' references unknown stub table '{stub_ref}'.",
                     )
-            if erd.get("level") == 2:
+            if erd in detailed_erds:
                 overlap = sorted(set(erd_tables) & set(erd_stubs))
                 for dup_tbl in overlap:
                     report.add_error(
@@ -693,18 +720,18 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                         f"in '{erd_id}'.",
                     )
 
-        if level2_erds:
-            covered_tables = {tbl for erd in level2_erds for tbl in erd.get("tables", [])}
+        if detailed_erds:
+            covered_tables = {tbl for erd in detailed_erds for tbl in erd.get("tables", [])}
             for tkey in tables_by_key:
                 if tkey not in covered_tables:
                     report.add_error(
                         "QA-ERD-COVERAGE",
                         tkey,
-                        f"Table '{tkey}' is not fully represented in any Level 2 ERD.",
+                        f"Table '{tkey}' is not fully represented in the detailed ERD scope.",
                     )
 
             # Verify every declared FK relationship (including cross-module & composite FKs)
-            # is covered in at least one Level 2 ERD where source is a full table and target
+            # is covered in a detailed ERD where source is a full table and target
             # appears as either a full table or an external stub.
             for tkey, table in tables_by_key.items():
                 for fk in extract_table_foreign_keys(table):
@@ -717,7 +744,7 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                             ref_tkey in (erd.get("tables") or [])
                             or ref_tkey in (erd.get("stub_tables") or [])
                         )
-                        for erd in level2_erds
+                        for erd in detailed_erds
                     )
                     if not covered:
                         cols_str = ", ".join(fk["columns"])
@@ -725,28 +752,22 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                             "QA-ERD-FK-COVERAGE",
                             f"{tkey}({cols_str})->{ref_tkey}",
                             f"Declared FK from '{tkey}({cols_str})' to '{ref_tkey}' is not "
-                            "covered by any Level 2 ERD (add target table or external stub).",
+                            "covered by the detailed ERD scope.",
                         )
         elif stage == "delivery" and tables_by_key:
             report.add_error(
                 "QA-ERD-MISSING",
                 "ir.erd_diagrams",
-                "Delivery validation requires Level 2 ERD metadata covering all tables.",
+                "Delivery validation requires one overall db-schema ERD covering all tables.",
             )
 
-        if stage == "delivery" and len(ir.get("modules") or []) > 1 and not level1_erds:
-            report.add_warning(
-                "QA-ERD-OVERVIEW-MISSING",
-                "ir.erd_diagrams",
-                "Multi-module schema has no Level 1 system overview ERD.",
-            )
     else:
         report.not_checked.append("erd_metadata (not present in IR)")
         if stage == "delivery" and tables_by_key:
             report.add_error(
                 "QA-ERD-MISSING",
                 "ir.erd_diagrams",
-                "Delivery validation requires Level 2 ERD metadata covering all tables.",
+                "Delivery validation requires one overall db-schema ERD covering all tables.",
             )
 
     return report
@@ -813,12 +834,12 @@ def evaluate_erd_artifacts(
         # Spec HTML/SVG source verification when recorded
         spec_raw = erd.get("spec_path")
         if spec_raw:
-            spec_path = Path(str(spec_raw))
+            spec_path = resolve_workspace_path(spec_raw, workspace_root)
             if not is_safe_workspace_path(spec_path, workspace_root):
                 report.add_error(
                     "QA-ERD-PATH-UNSAFE",
                     target,
-                    f"ERD spec_path '{spec_path}' resolves outside workspace boundary.",
+                    f"ERD spec_path '{spec_raw}' resolves outside workspace boundary.",
                 )
             elif not spec_path.is_file():
                 report.add_error(
@@ -843,12 +864,12 @@ def evaluate_erd_artifacts(
             )
             continue
 
-        img_path = Path(str(img_raw))
+        img_path = resolve_workspace_path(img_raw, workspace_root)
         if not is_safe_workspace_path(img_path, workspace_root):
             report.add_error(
                 "QA-ERD-PATH-UNSAFE",
                 target,
-                f"ERD image_path '{img_path}' resolves outside workspace boundary.",
+                f"ERD image_path '{img_raw}' resolves outside workspace boundary.",
             )
             continue
 
@@ -968,4 +989,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     main()

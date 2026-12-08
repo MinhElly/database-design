@@ -5,7 +5,7 @@ This reference guides **Step 5 (Document)** and **Step 6 (Review)** when inspect
 > **Mandatory Internal-Template-Only Policy:**
 > - An internal DOCX template supplied at runtime is **mandatory**.
 > - **Never** generate a generic replacement DOCX template when the internal template is missing or incompatible.
-> - **Never** modify or overwrite the original template (or a previous TKCSDL DOCX); always populate a new copy.
+> - Populate a new copy. Any change to the template asset or its page geometry requires explicit user approval of a concrete proposed change/preview before modification. Do not change the template merely to fit a large ERD.
 > - **Never** require users to redesign their internal template, add placeholders, or insert bookmarks, and **never** hardcode template-specific section names, filenames, or corporate wording in Python.
 
 ---
@@ -15,6 +15,23 @@ This reference guides **Step 5 (Document)** and **Step 6 (Review)** when inspect
 - **AI Agent:** Inspects `template_structure.json`, understands section semantics, identifies repeating blocks, maps Design IR fields to actual template elements, records incompatible/unresolved mappings, and reviews the output.
 - **Python (`scripts/build_docx.py`):** Deterministically inspects the template, copies it safely, validates Design IR and template SHA-256, clones repeating blocks/rows, applies explicit mapping operations, preserves supported formatting, and runs deterministic Document QA (`verify_docx`).
 
+### Required TKCSDL presentation
+
+- Populate substantive content only in **Part 2**. The template's Parts **3–7** retain their headings/numbering and contain only `N/A`; clear their old/sample body text, data rows and placeholders. Keep template structure and cover metadata, without adding analysis to Part 1. These part numbers do not refer to the Skill's workflow steps.
+- On the first page, never insert `bản nháp - chưa phê duyệt` or equivalent draft labels/watermarks. QA status belongs in reports and the delivery message. Do not fabricate approval details.
+- Use `chưa cấp` only for unknown organizational metadata/sign-off details. The designer chooses missing technical types, bounds, keys and physical recommendations with rationale in the IR, not repeated missing markers in the DOCX. Never invent sign-off identities/dates or document codes/versions.
+- Populate the existing change-log table using `build_revision_entry` in `scripts.ir_utils`: Create = location/description `Tạo mới`, type `A`, origin/old version `N/A`, new version `N/A` unless supplied. Update = preserve old rows, append location `Chỉnh sửa`, type `M`, and one bullet per actual change (e.g. `Bảng member thêm trường decision_date: ngày quyết định`). Use the actual operation date in the user's timezone; do not treat it as an approval date or use the workbook version as a new document version.
+- Use `$derived.data_type_with_length` for Word and shared `format_data_type` for ERDs, both projecting final designed bounds. UUID, INT, BIGINT, BOOLEAN, DATE and TEXT render as types without invented/missing storage-length annotations. Unresolved required VARCHAR/DECIMAL parameters are a design-review issue to resolve before delivery.
+- `$derived.nullable_flag` renders N only for `input_required: true`, i.e. BA explicitly marked Required/NOT NULL. All other cases are empty, never Y. Physical `nullable` remains a separate IR decision.
+- `$derived.primary_key_summary` returns only ordered field names; `$derived.foreign_keys_summary` returns only ordered `source -> target.column` mappings and **empty text for no FK**. Use `default_if_missing: ""` for an FK mapping so a template fallback cannot turn it back into `chưa cấp`.
+- `$derived.unique_flag` renders X for a designed single-column uniqueness constraint, empty otherwise. Composite membership must not mark each member unique. Do not add redundant UNIQUE(id) when id is already the PK. Keep composite rules in concise business prose in the existing Constraint location.
+- **No raw constraint SQL under tables.** Do not map raw `check_constraints[].expression` or SQL summaries into body paragraphs. Domain rules belong in column descriptions or concise prose in the existing Constraint location. Summary helpers emit descriptive text without raw CHECK/UNIQUE SQL; machine expressions remain in the IR for structural QA. Do not add a source/workbook/assumption paragraph above each table; keep `sources` and rationale in QA and summarize inputs in chat.
+- `$derived.triggers_summary` renders confirmed definitions only, otherwise exactly `N/A`. Do not map raw proposed trigger lists into the document.
+- For index tables, use `source: "indexes"`, `empty_behavior: "keep_empty_row"`, **no** `empty_row_values`, and column mappings for **every** data cell (including numbering). This clears the prototype when no entries exist while retaining the table/header; do not fill it with a status or explanatory row. Explicitly clear any additional sample data rows found during inspection.
+- Embed the single complete ERD once in Part 2, proportionally fitted to existing margins. Use colors from the template inspection's `visual_style`, clear relationship cardinality/optionality and final designed types. Keep page size/orientation/section geometry identical to the template; never add a foldout. Report zoom needs with the full-resolution artifact. Clear extra sample ERD slots rather than repeating it.
+
+Inspect and target the actual template refs; do not hardcode part names or paragraph numbers in Python. In Update Mode these explicit output conventions supersede preservation of old content in Parts 3–7 and old approval labels; preserve unrelated content within the permitted scope.
+
 ---
 
 ## 2. Step-by-Step Runtime Workflow
@@ -22,12 +39,12 @@ This reference guides **Step 5 (Document)** and **Step 6 (Review)** when inspect
 ### 2.1. Inspect the Supplied Template
 
 ```bash
-python -m scripts.build_docx inspect --template <template.docx> --output template_structure.json
+<python-interpreter> "<skill-root>/scripts/build_docx.py" inspect --template <template.docx> --output template_structure.json
 ```
 
 The inspection JSON (`template_inspection_version: "1.0.0"`) provides:
 - `source`: `{ file, content_sha256, file_size_bytes }`
-- `sections[]`: page dimensions (`mm`), orientation, margins (`mm`), `different_first_page`, header/footer counts.
+- `sections[]`: page dimensions (`mm`), orientation, margins (`mm`), `different_first_page`, header/footer counts. `visual_style` inventories explicit template text colors/fills/fonts for a template-derived ERD profile; resolve theme colors/contrast through template inspection before drawing, never silently select diagram-design defaults.
 - `styles_used[]`, `fields[]`, `content_controls[]` (e.g., TOC SDTs), `bookmarks[]` (if present, with resolved `start_body_index..end_body_index` and `element_refs`), and `unsupported_features[]` (reporting tracked changes, Word comments, or embedded OLE objects when present).
 - `elements[]`: every top-level body paragraph (`ref: "p:<idx>"`, `body_index`, `style`, `text`, `has_page_break`, `has_drawing`, `has_tabs`, `detected_tokens`) and table (`ref: "tbl:<idx>"`, `style`, `row_count`, `col_count`, `column_widths_mm`, `merged_cells`, `repeating_header_rows`, `rows`).
 
@@ -65,7 +82,7 @@ Minimal contract (sanitized example):
       "columns": [
         { "col_index": 0, "source": "$index1" },
         { "col_index": 1, "source": "name" },
-        { "col_index": 2, "source": "description", "default_if_missing": "" }
+        { "col_index": 2, "source": "description", "default_if_missing": "chưa cấp" }
       ]
     },
     {
@@ -91,7 +108,7 @@ Minimal contract (sanitized example):
           "columns": [
             { "col_index": 0, "source": "$index1" },
             { "col_index": 1, "source": "name" },
-            { "col_index": 2, "source": "data_type" },
+            { "col_index": 2, "source": "$derived.data_type_with_length" },
             { "col_index": 3, "source": "$derived.nullable_flag" },
             { "col_index": 4, "source": "$derived.key_flag" },
             { "col_index": 5, "source": "$derived.column_description_with_notes" }
@@ -124,16 +141,17 @@ Minimal contract (sanitized example):
 #### Supported IR Source Expressions
 
 - Direct dot-paths into Design IR (`metadata.system_name`, `metadata.signoff.prepared_date`, `name`, `data_type`, `default`, `reason`, etc.).
-- Read-only deterministic projections: `$index1`, `$table_key`, `$derived.nullable_flag`, `$derived.unique_flag`, `$derived.key_flag`, `$derived.column_description_with_notes`, `$derived.primary_key_summary`, `$derived.foreign_keys_summary`, `$derived.unique_constraints_summary`, `$derived.check_constraints_summary`, `$derived.all_constraints_summary`, `$derived.index_columns_summary`, `$derived.index_detail`, `$derived.partition_summary`, `$derived.functional_dependencies_summary`, `$derived.denormalization_summary`, `$derived.triggers_summary`, `$derived.findings_summary`.
+- Read-only deterministic projections: `$index1`, `$table_key`, `$derived.data_type_with_length`, `$derived.nullable_flag`, `$derived.unique_flag`, `$derived.key_flag`, `$derived.column_description_with_notes`, `$derived.primary_key_summary`, `$derived.foreign_keys_summary`, `$derived.unique_constraints_summary`, `$derived.check_constraints_summary`, `$derived.all_constraints_summary`, `$derived.index_columns_summary`, `$derived.index_detail`, `$derived.partition_summary`, `$derived.functional_dependencies_summary`, `$derived.denormalization_summary`, `$derived.triggers_summary`, `$derived.findings_summary`.
 
 ### 2.3. Populate a Copy of the Template
 
 ```bash
-python -m scripts.build_docx build \
+<python-interpreter> "<skill-root>/scripts/build_docx.py" build \
   --template <template.docx> \
   --ir <design_ir.json> \
   --mapping <document_mapping.json> \
   --output <TKCSDL.docx> \
+  --workspace-root <work_dir> \
   --report <build_report.json>
 ```
 
@@ -147,11 +165,11 @@ The builder automatically:
 
 ## 3. Required Content Coverage & Incompatible Templates
 
-Map all applicable Design IR content supported by the template: system/module metadata, table catalog, table descriptions, columns (names, data types with length/precision/scale, nullability, defaults, descriptions), single and composite PKs/FKs, unique and check constraints, indexes and rationale, partitions and rationale, functional dependencies, approved denormalization exceptions, and unresolved findings/assumptions.
+Map applicable Part 2 Design IR content supported by the template: document metadata, table catalog, table descriptions, columns (names, data types with length/precision/scale, nullability, defaults, descriptions), single and composite PKs/FKs, unique and check constraints, and justified indexes. Analyze normalization/performance internally as needed. Do not generate partitions or other deliverables solely to fill excluded Parts 3–7. Keep unresolved findings/assumptions in QA artifacts when they have no permitted Part 2 location.
 
-- **Never invent missing values:** Leave optional absent IR fields blank or explicitly marked pending.
-- **Independent coverage enforcement:** `verify_docx` checks tables, columns, PKs, FKs, unique constraints, check constraints, indexes, and partitions directly from Design IR—**independently of `mapping.operations`**—so an omitted mapping cannot silently escape QA.
-- **Incompatible or missing template locations:** Do **not** downgrade required design content (such as `CHECK` constraints or physical partitions) to optional merely because the template lacks a dedicated table. Map it into a compatible existing template section (e.g., an existing `Constraint` or `Physical Design` section) when accurate without altering template conventions; if no compatible section exists, record `unresolved_mappings` with `required: true` so Document QA reports the blocker and keeps the document in **`draft`** status.
+- **Separate facts from technical design:** Keep unknown BA business facts and metadata distinct from technical choices. Complete the physical design with documented assumptions; present designed parameters rather than `chưa cấp`. Unknown metadata can retain the marker. Empty FK, Nullable and false/unknown Unique cells stay empty.
+- **Independent coverage enforcement:** `verify_docx` checks tables, columns, keys, descriptive constraints, indexes and partitions from the IR, independently of mapping. A CHECK is represented by its business description, not by printing SQL. If a machine expression has no safe business description, keep it in the IR and report its document description as unchecked; do not inject raw SQL to make QA green.
+- **Incompatible or missing template locations:** Map required design content only into compatible existing Part 2 locations. Do not move it to Parts 3–7 to pass coverage. If supplied/baseline content has no permitted location, preserve its source IR separately and record `unresolved_mappings` with `required: true`; report the blocker without silently dropping facts or expanding the requested scope.
 
 ---
 
@@ -166,14 +184,17 @@ Map all applicable Design IR content supported by the template: system/module me
 
 ## 5. Draft Status & Document Verification
 
+`draft` / `ready_for_review` are machine report statuses, never cover stamps. Before delivery inspect the first page, all excluded part bodies, the one complete ERD, type/length cells, Unique markers, concise PK/FK cells, trigger fallback, and empty index tables against the presentation rules above.
+
 Run standalone verification anytime:
 
 ```bash
-python -m scripts.build_docx verify \
+<python-interpreter> "<skill-root>/scripts/build_docx.py" verify \
   --template <template.docx> \
   --ir <design_ir.json> \
   --mapping <document_mapping.json> \
   --docx <TKCSDL.docx> \
+  --workspace-root <work_dir> \
   --json
 ```
 

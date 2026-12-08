@@ -18,6 +18,7 @@ import re
 import shutil
 import sys
 import zipfile
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -29,16 +30,23 @@ from docx.shared import Inches
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from scripts.ir_utils import (
+if __package__ in {None, ""}:
+    _skill_root = str(Path(__file__).resolve().parent.parent)
+    if sys.path[:1] != [_skill_root]:
+        sys.path.insert(0, _skill_root)
+
+from scripts.ir_utils import (  # noqa: E402
     compute_file_sha256,
     extract_table_foreign_keys,
     extract_table_pk_columns,
+    format_data_type,
     is_safe_workspace_path,
     load_json,
+    resolve_workspace_path,
     save_json,
     table_key,
 )
-from scripts.qa_check import QAIssue, evaluate_qa
+from scripts.qa_check import QAIssue, evaluate_qa  # noqa: E402
 
 TEMPLATE_INSPECTION_VERSION = "1.0.0"
 MAPPING_VERSION = "1.0.0"
@@ -396,11 +404,40 @@ def inspect_template(template_path: str | Path) -> dict[str, Any]:
         "unsupported_features": unsupported_features,
         "sections": sections_out,
         "styles_used": sorted(styles_used),
+        "visual_style": _inspect_visual_style(doc),
         "bookmarks": bookmarks_out,
         "fields": fields,
         "content_controls": content_controls,
         "elements": elements_out,
     }
+
+
+def _inspect_visual_style(doc: Any) -> dict[str, Any]:
+    """Inventory template tokens for the agent's template-derived diagram skin.
+
+    Explicit colors are evidence, not a guessed brand. Theme/image colors need
+    visual/theme inspection; absent colors never imply the diagram default skin.
+    """
+    colors: Counter[str] = Counter()
+    fills: Counter[str] = Counter()
+    fonts: Counter[str] = Counter()
+    for root in (doc.element, doc.styles.element):
+        for node in root.iter():
+            if node.tag == qn("w:color"):
+                value = node.get(qn("w:val"), "")
+                if re.fullmatch(r"[0-9a-fA-F]{6}", value):
+                    colors["#" + value.upper()] += 1
+            elif node.tag == qn("w:shd"):
+                value = node.get(qn("w:fill"), "")
+                if re.fullmatch(r"[0-9a-fA-F]{6}", value):
+                    fills["#" + value.upper()] += 1
+            elif node.tag == qn("w:rFonts"):
+                value = node.get(qn("w:ascii")) or node.get(qn("w:hAnsi"))
+                if value:
+                    fonts[value] += 1
+    return {"text_colors": dict(colors.most_common()), "fills": dict(fills.most_common()),
+            "fonts": dict(fonts.most_common()), "palette_source": "template",
+            "notes": "Resolve theme/image colors and choose contrasting roles from this template."}
 
 
 # ---------------------------------------------------------------------------
@@ -419,13 +456,8 @@ def _table_fk_columns(table: dict[str, Any]) -> set[str]:
 
 
 def _format_pk_summary(table: dict[str, Any]) -> str:
-    pk = (table.get("constraints") or {}).get("primary_key")
-    if isinstance(pk, dict) and pk.get("columns"):
-        cols = ", ".join(pk["columns"])
-        name = pk.get("name")
-        return f"{name} ({cols})" if name else cols
     cols_list = _table_pk_columns(table)
-    return ", ".join(cols_list)
+    return ", ".join(cols_list) or "chưa cấp"
 
 
 def _format_fk_summary(table: dict[str, Any]) -> str:
@@ -433,15 +465,16 @@ def _format_fk_summary(table: dict[str, Any]) -> str:
     table_fks = (table.get("constraints") or {}).get("foreign_keys") or []
     covered_cols: set[str] = set()
     for fk in table_fks:
-        src = ", ".join(fk.get("columns") or [])
         ref_tbl = (
             f"{fk['ref_schema']}.{fk['ref_table']}"
             if fk.get("ref_schema")
             else fk["ref_table"]
         )
-        ref_cols = ", ".join(fk.get("ref_columns") or [])
-        prefix = f"{fk['name']}: " if fk.get("name") else ""
-        parts.append(f"{prefix}({src}) -> {ref_tbl}({ref_cols})")
+        parts.extend(
+            f"{src} -> {ref_tbl}.{ref}"
+            for src, ref in zip(fk.get("columns") or [], fk.get("ref_columns") or [],
+                                strict=True)
+        )
         covered_cols.update(fk.get("columns") or [])
 
     for col in table.get("columns", []):
@@ -454,24 +487,28 @@ def _format_fk_summary(table: dict[str, Any]) -> str:
                 if fk_ref.get("schema")
                 else fk_ref["table"]
             )
-            parts.append(f"({col['name']}) -> {ref_tbl}({fk_ref['column']})")
+            parts.append(f"{col['name']} -> {ref_tbl}.{fk_ref['column']}")
 
     return "; ".join(parts)
 
 
 def _format_unique_summary(table: dict[str, Any]) -> str:
     parts: list[str] = []
+    pk = set(_table_pk_columns(table))
     for uc in (table.get("constraints") or {}).get("unique_constraints") or []:
+        # A PK already enforces uniqueness; do not add redundant UNIQUE(id).
+        if pk and set(uc.get("columns") or []) == pk:
+            continue
         cols = ", ".join(uc.get("columns") or [])
-        parts.append(f"{uc['name']} ({cols})" if uc.get("name") else f"UNIQUE ({cols})")
+        parts.append(f"Duy nhất: {cols}")
     return "; ".join(parts)
 
 
 def _format_check_summary(table: dict[str, Any]) -> str:
     parts: list[str] = []
     for chk in (table.get("constraints") or {}).get("check_constraints") or []:
-        expr = chk.get("expression", "")
-        parts.append(f"{chk['name']}: {expr}" if chk.get("name") else f"CHECK ({expr})")
+        if chk.get("description"):
+            parts.append(str(chk["description"]))
     return "; ".join(parts)
 
 
@@ -519,11 +556,14 @@ def _format_denorm_summary(table: dict[str, Any]) -> str:
 def _format_triggers_summary(table: dict[str, Any]) -> str:
     parts: list[str] = []
     for trig in table.get("triggers") or []:
-        name = trig.get("name") or "trigger"
+        if trig.get("status") != "confirmed" or trig.get("needs_confirmation"):
+            continue
+        name = trig.get("name") or "chưa cấp"
         fallback = f"{trig.get('timing', '')} {trig.get('event', '')}".strip()
         desc = trig.get("description") or fallback
-        parts.append(f"{name}: {desc}" if desc else name)
-    return "; ".join(parts)
+        if desc:
+            parts.append(f"{name}: {desc}")
+    return "; ".join(parts) or "N/A"
 
 
 def _resolve_derived(
@@ -546,13 +586,18 @@ def _resolve_derived(
         return None
 
     if key == "nullable_flag":
-        val = item.get("nullable")
-        if val is None:
-            return ""
-        return "Y" if val else "N"
+        return "N" if item.get("input_required") is True else ""
     if key == "unique_flag":
         val = item.get("unique")
-        return "Y" if val else "N"
+        # A single-column UNIQUE constraint is also authoritative. Composite
+        # membership must never be rendered as per-column uniqueness.
+        if isinstance(parent_item, dict):
+            for uc in (parent_item.get("constraints") or {}).get("unique_constraints") or []:
+                if uc.get("columns") == [item.get("name")]:
+                    val = True
+        return "X" if val is True else ""
+    if key == "data_type_with_length":
+        return format_data_type(item)
     if key == "key_flag":
         is_pk = bool(item.get("is_pk"))
         is_fk = bool(item.get("is_fk"))
@@ -566,7 +611,7 @@ def _resolve_derived(
             flags.append("FK")
         return ", ".join(flags)
     if key == "column_description_with_notes":
-        desc = item.get("description") or ""
+        desc = item.get("description") or "chưa cấp"
         notes: list[str] = []
         if item.get("manual_notes"):
             notes.append(str(item["manual_notes"]))
@@ -590,10 +635,11 @@ def _resolve_derived(
         sections = [
             ("PK", _format_pk_summary(item)),
             ("FK", _format_fk_summary(item)),
-            ("UNIQUE", _format_unique_summary(item)),
-            ("CHECK", _format_check_summary(item)),
         ]
-        return " | ".join(f"{lbl}: {val}" for lbl, val in sections if val)
+        lines = [f"{lbl}: {val}" for lbl, val in sections if val]
+        lines.extend(value for value in (_format_unique_summary(item), _format_check_summary(item))
+                     if value)
+        return "\n".join(lines)
     if key == "index_columns_summary":
         return ", ".join(item.get("columns") or [])
     if key == "index_detail":
@@ -654,7 +700,7 @@ def _resolve_path(
                 return False, None
         else:
             return False, None
-    return (curr is not None), curr
+    return (curr is not None and not (isinstance(curr, str) and not curr.strip())), curr
 
 
 def _stringify_value(val: Any) -> str:
@@ -891,21 +937,9 @@ def _populate_table_rows_on_table(
             return 0
         # Keep prototype row populated with optional empty_row_values (or cleared tokens)
         row = tbl.rows[resolved_idx]
-        for col_spec in columns_spec:
-            c_idx = int(col_spec["col_index"])
-            if 0 <= c_idx < len(row.cells):
-                fallback = ""
-                if empty_row_values and str(c_idx) in empty_row_values:
-                    fallback = str(empty_row_values[str(c_idx)])
-                _set_cell_text_preserving_format(
-                    row.cells[c_idx],
-                    fallback,
-                    replace_token=col_spec.get("replace_token"),
-                    strip_auto_numbering=(
-                        bool(col_spec.get("strip_auto_numbering"))
-                        or col_spec.get("source") in {"$index1", "$index0", "row_index", "index"}
-                    ),
-                )
+        for c_idx, cell in enumerate(row.cells):
+            fallback = str((empty_row_values or {}).get(str(c_idx), ""))
+            _set_cell_text_preserving_format(cell, fallback, strip_auto_numbering=True)
         return 0
 
     insert_after_el = proto_tr
@@ -938,7 +972,7 @@ def _populate_table_rows_on_table(
                 if found:
                     val_str = _stringify_value(raw_val)
                 else:
-                    val_str = str(col_spec.get("default_if_missing", ""))
+                    val_str = str(col_spec.get("default_if_missing", "chưa cấp"))
             _set_cell_text_preserving_format(
                 new_row.cells[c_idx],
                 val_str,
@@ -1043,12 +1077,16 @@ def _apply_paragraph_op(
         found, img_path_raw = _resolve_path(
             context, op_spec.get("source"), parent_item=parent_item, index0=index0
         )
-        img_path = Path(str(img_path_raw)) if found and img_path_raw else None
+        img_path = (
+            resolve_workspace_path(img_path_raw, workspace_root)
+            if found and img_path_raw
+            else None
+        )
         if img_path is not None and not is_safe_workspace_path(img_path, workspace_root):
             report.add_error(
                 "DOCX-ERD-PATH-UNSAFE",
                 op_id,
-                f"ERD image path '{img_path}' resolves outside the allowed workspace.",
+                f"ERD image path '{img_path_raw}' resolves outside the allowed workspace.",
             )
             return False
 
@@ -1161,7 +1199,7 @@ def _apply_paragraph_op(
                             op_id,
                             f"Optional source '{rep.get('source')}' unavailable for '{token}'.",
                         )
-                    val_str = ""
+                    val_str = "chưa cấp"
             if not _replace_token_in_paragraph(para, token, val_str):
                 all_ok = False
                 msg = f"Token '{token}' not found in target paragraph '{op_id}'."
@@ -1191,7 +1229,7 @@ def _apply_paragraph_op(
                         op_id,
                         f"Required source '{op_spec.get('source')}' is missing in Design IR.",
                     )
-                val_str = ""
+                val_str = "chưa cấp"
         if op_spec.get("replace_token"):
             if not _replace_token_in_paragraph(para, op_spec["replace_token"], val_str):
                 _set_paragraph_text_preserving_format(para, val_str)
@@ -1401,7 +1439,7 @@ def build_docx(
                             op_id,
                             f"Required source '{op_spec.get('source')}' is missing.",
                         )
-                    val_str = ""
+                    val_str = "chưa cấp"
             _set_cell_text_preserving_format(
                 tbl.rows[r_idx].cells[c_idx],
                 val_str,
@@ -1642,6 +1680,14 @@ def verify_docx(
                 all_text_chunks.append(cell.text)
     combined_text = "\n".join(all_text_chunks)
 
+    for paragraph in out_doc.paragraphs:
+        if re.search(r"(?im)^\s*(?:UNIQUE\s*\(|CHECK\s*\()", paragraph.text):
+            report.add_error(
+                "DOCX-RAW-CONSTRAINT-SQL", "document.body",
+                "Raw UNIQUE/CHECK SQL is not permitted under table details; "
+                "use field flags or business prose.",
+            )
+
     # Check required IR content INDEPENDENTLY of mapping["operations"] so omitted mappings
     # cannot silently escape QA.
     for table in ir.get("tables", []):
@@ -1655,6 +1701,11 @@ def verify_docx(
             )
         for col in table.get("columns", []):
             cname = col["name"]
+            if "chưa cấp" in format_data_type(col):
+                report.add_error(
+                    "DOCX-TYPE-DESIGN-INCOMPLETE", f"{tkey}.{cname}",
+                    "Choose the final type/bounds with design rationale before document delivery.",
+                )
             if cname not in combined_text:
                 report.add_error(
                     "DOCX-MISSING-COLUMN",
@@ -1695,16 +1746,22 @@ def verify_docx(
                 f"Unique constraint {uc_name or uc_cols} on '{tname}' is missing in DOCX.",
             )
 
-        # Declared check constraints
+        # Machine SQL remains in the IR. Verify the business description instead
+        # of forcing raw CHECK expressions into the Word body to satisfy coverage.
         for chk in (table.get("constraints") or {}).get("check_constraints") or []:
             expr = chk.get("expression", "")
             chk_name = chk.get("name")
-            if (expr and expr in combined_text) or (chk_name and chk_name in combined_text):
+            description = chk.get("description")
+            if not description:
+                marker = f"check_business_description ({tkey}.{chk_name or expr})"
+                report.not_checked.append(marker)
+                continue
+            if description in combined_text:
                 continue
             report.add_error(
                 "DOCX-MISSING-CHECK",
                 f"{tkey}.{chk_name or expr}",
-                f"Check constraint '{expr}' on '{tname}' is not represented in generated DOCX.",
+                f"Business description of check constraint on '{tname}' is missing in DOCX.",
             )
 
         # Declared indexes
@@ -1834,13 +1891,13 @@ def verify_docx(
                         f"ERD '{erd_id}' has no image_path to embed.",
                     )
                     continue
-                img_path = Path(str(img_raw))
+                img_path = resolve_workspace_path(img_raw, workspace_root)
                 if not is_safe_workspace_path(img_path, workspace_root) or not img_path.is_file():
                     missing_erd_embeds += 1
                     report.add_error(
                         "DOCX-ERD-NOT-EMBEDDED",
                         f"erd.{erd_id}",
-                        f"ERD '{erd_id}' image file '{img_path}' is missing or outside workspace.",
+                        f"ERD '{erd_id}' image file '{img_raw}' is missing or outside workspace.",
                     )
                     continue
                 expected_embed_count += 1
@@ -2149,4 +2206,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     main()
