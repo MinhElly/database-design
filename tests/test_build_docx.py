@@ -178,11 +178,7 @@ def _build_mapping_for_synthetic_template(
     )
 
     # Find paragraph refs by inspection content (simulating AI semantic mapping)
-    by_text = {
-        el["text"]: el["ref"]
-        for el in inspection["elements"]
-        if el["kind"] == "paragraph"
-    }
+    by_text = {el["text"]: el["ref"] for el in inspection["elements"] if el["kind"] == "paragraph"}
     p_findings = by_text["Ghi chú mẫu sẽ được thay thế bằng danh sách vấn đề."]
 
     return {
@@ -438,14 +434,17 @@ def test_end_to_end_build_with_representative_ir_preserves_formatting_and_draft_
     assert "pk_order_items" not in full_text
     assert "fk_orders_customers" not in full_text
     quantity_rule = next(
-        chk["description"] for table in ir["tables"]
+        chk["description"]
+        for table in ir["tables"]
         for chk in (table.get("constraints") or {}).get("check_constraints", [])
         if chk.get("name") == "chk_order_items_quantity"
     )
     assert quantity_rule in full_text
     assert "CHECK (" not in full_text and "UNIQUE (" not in full_text
     assert "idx_orders_customer_id" in full_text
-    expected_part = "Strategy: range; Keys: order_date; Granularity: monthly; Retention: 7 years"
+    expected_part = (
+        "Chiến lược: range; Cột phân vùng: order_date; Chu kỳ: monthly; Lưu trữ: 7 years"
+    )
     assert expected_part in full_text
     assert "Point-in-time historical transaction price" in full_text
 
@@ -640,4 +639,3 @@ def test_row_index_strips_ooxml_auto_numbering_across_cloned_tables(tmp_path: Pa
             ind = row.cells[0]._tc.find(f".//{qn('w:ind')}")
             assert ind is not None
             assert ind.get(qn("w:firstLine")) == "0"
-

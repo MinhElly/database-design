@@ -40,6 +40,7 @@ from scripts.ir_utils import (  # noqa: E402
     save_json,
     sql_data_type,
     table_key,
+    validate_ir_schema,
 )
 from scripts.qa_check import _normalize_sql_type, evaluate_qa  # noqa: E402
 
@@ -69,8 +70,8 @@ def _canonical_fk_tuple(fk: dict[str, Any]) -> tuple[Any, ...]:
         tuple(fk.get("columns") or []),
         fk.get("ref_table"),
         tuple(fk.get("ref_columns") or []),
-        (fk.get("on_delete") or "").upper() or None,
-        (fk.get("on_update") or "").upper() or None,
+        (fk.get("on_delete") or "").upper(),
+        (fk.get("on_update") or "").upper(),
     )
 
 
@@ -166,6 +167,19 @@ def _assess_type_change_risk(prev_type: str, curr_type: str) -> tuple[bool, str 
         return True, f"Data type changed incompatibly or narrowed: '{prev_type}' -> '{curr_type}'."
 
     # Same canonical base type: check length / precision / scale narrowing.
+    if bool(re.search(r"\bunsigned\b", prev_type, re.I)) != bool(
+        re.search(r"\bunsigned\b", curr_type, re.I)
+    ):
+        return True, "Signedness changed; verify existing values."
+    if p_params and p_params[0].lower() == "max" and c_params and c_params[0].lower() != "max":
+        return True, "MAX/unbounded length narrowed."
+    if p_base == "decimal" and len(p_params) == len(c_params) == 2:
+        values = [_parse_int_param(v) for v in (*p_params, *c_params)]
+        if all(v is not None for v in values):
+            pp, ps, cp, cs = values
+            if cp - cs < pp - ps or cs < ps:
+                return True, "Decimal integer capacity or fractional precision narrowed."
+            return False, None
     if p_params and c_params:
         p_ints = [_parse_int_param(x) for x in p_params]
         c_ints = [_parse_int_param(x) for x in c_params]
@@ -288,25 +302,64 @@ def diff_ir(
     # In partial/unknown scope, a modified child table may reference an untouched parent table
     # that lives in previous_ir; validate against the combined table context while keeping
     # full-scope inputs strictly self-contained.
+    import copy
+
+    import jsonschema
+
+    try:
+        validate_ir_schema(current_ir)
+    except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
+        raise IRDiffError(f"Current IR schema error at {exc.json_path}: {exc.message}") from exc
+    confirmed_tbl_renames, confirmed_col_renames, unresolved_changes = _normalize_renames(renames)
     curr_for_qa = current_ir
     if input_scope in {"partial", "unknown"}:
         curr_keys = {table_key(t) for t in current_ir.get("tables", [])}
         preserved_refs = [
-            t for t in previous_ir.get("tables", []) if table_key(t) not in curr_keys
+            copy.deepcopy(t)
+            for t in previous_ir.get("tables", [])
+            if table_key(t) not in curr_keys and table_key(t) not in confirmed_tbl_renames
         ]
+        for table in preserved_refs:
+            for fk in (table.get("constraints") or {}).get("foreign_keys", []):
+                old_key = (f"{fk['ref_schema']}." if fk.get("ref_schema") else "") + fk["ref_table"]
+                if old_key in confirmed_tbl_renames:
+                    new_key = confirmed_tbl_renames[old_key]["current"]
+                    schema, _, name = new_key.rpartition(".")
+                    fk["ref_schema"], fk["ref_table"] = schema or None, name
+                fk["ref_columns"] = [
+                    confirmed_col_renames.get((old_key, col), {}).get("current", col)
+                    for col in fk["ref_columns"]
+                ]
+            for col in table.get("columns", []):
+                ref = col.get("fk_ref")
+                if ref:
+                    old_key = (f"{ref['schema']}." if ref.get("schema") else "") + ref["table"]
+                    ref["column"] = confirmed_col_renames.get((old_key, ref["column"]), {}).get(
+                        "current", ref["column"]
+                    )
+                    if old_key in confirmed_tbl_renames:
+                        schema, _, name = confirmed_tbl_renames[old_key]["current"].rpartition(".")
+                        ref["schema"], ref["table"] = schema or None, name
         if preserved_refs:
             curr_for_qa = {
                 **current_ir,
                 "tables": [*current_ir.get("tables", []), *preserved_refs],
-                "erd_diagrams": [],
             }
 
     curr_qa = evaluate_qa(curr_for_qa, stage="design")
+    if input_scope in {"partial", "unknown"}:
+        preserved_keys = {table_key(t) for t in preserved_refs}
+        curr_qa.errors = [
+            e
+            for e in curr_qa.errors
+            if not (
+                e.code in {"QA-ERD-COVERAGE", "QA-ERD-FK-COVERAGE"}
+                and e.target.split("(", 1)[0] in preserved_keys
+            )
+        ]
     if not curr_qa.passed:
         errs = "; ".join(e.format_line() for e in curr_qa.errors)
         raise IRDiffError(f"Current IR failed design-stage QA: {errs}")
-
-    confirmed_tbl_renames, confirmed_col_renames, unresolved_changes = _normalize_renames(renames)
 
     prev_tables = {table_key(t): t for t in previous_ir.get("tables", [])}
     curr_tables = {table_key(t): t for t in current_ir.get("tables", [])}
@@ -684,7 +737,7 @@ def diff_ir(
                     ),
                     source_evidence=cc.get("sources"),
                 )
-            for cmfield in ("description", "manual_notes"):
+            for cmfield in ("description", "manual_notes", "input_required", "input_filter"):
                 if (pc.get(cmfield) or "") != (cc.get(cmfield) or ""):
                     _record(
                         target_table=curr_k,
@@ -868,6 +921,19 @@ def diff_ir(
             )
 
         # Functional dependencies (order-insensitive)
+        if ptbl.get("triggers", []) != ctbl.get("triggers", []) and (
+            not is_partial_or_unknown or "triggers" in ctbl
+        ):
+            _record(
+                target_table=curr_k,
+                target_column=None,
+                category="triggers_changed",
+                change_class="physical_schema",
+                previous_value=ptbl.get("triggers", []),
+                updated_value=ctbl.get("triggers", []),
+                potentially_breaking=True,
+                breaking_reason="Trigger behavior changed; verify business side effects.",
+            )
         prev_fds = _canonical_fds(ptbl)
         curr_fds = _canonical_fds(ctbl)
         if not is_partial_or_unknown:
@@ -891,6 +957,20 @@ def diff_ir(
                 updated_value={"determinant": list(det), "dependent": list(dep)},
                 source_evidence=ctbl.get("sources"),
             )
+
+    if previous_ir.get("auto_codes", []) != current_ir.get("auto_codes", []) and (
+        not is_partial_or_unknown or "auto_codes" in current_ir
+    ):
+        _record(
+            target_table=None,
+            target_column=None,
+            category="auto_codes_changed",
+            change_class="design_logic",
+            previous_value=previous_ir.get("auto_codes", []),
+            updated_value=current_ir.get("auto_codes", []),
+            potentially_breaking=True,
+            breaking_reason="Business code generation changed.",
+        )
 
     # Sort deterministically and assign stable sequential IDs.
     raw_changes.sort(
@@ -929,9 +1009,7 @@ def diff_ir(
         "affected_tables": sorted(affected_tables),
         "preserved_out_of_scope_tables": sorted(preserved_out_of_scope),
         "preserved_out_of_scope_columns": sorted(preserved_out_of_scope_columns),
-        "structural_dependencies": {
-            t: fk_deps[t] for t in sorted(affected_tables) if t in fk_deps
-        },
+        "structural_dependencies": {t: fk_deps[t] for t in sorted(affected_tables) if t in fk_deps},
         "application_dependencies_note": (
             "Structural FK dependencies are derived deterministically from IR only; "
             "application queries, views, jobs, and downstream consumers require AI/human review."
@@ -953,9 +1031,7 @@ def plan_selective_erd_updates(
 ) -> dict[str, Any]:
     """Classify each ERD in `updated_ir` as `reuse` vs `regenerate` using ERD fingerprints."""
     prev_by_id = {
-        str(d.get("id")): d
-        for d in ((previous_ir or {}).get("erd_diagrams") or [])
-        if d.get("id")
+        str(d.get("id")): d for d in ((previous_ir or {}).get("erd_diagrams") or []) if d.get("id")
     }
 
     reusable: list[dict[str, Any]] = []
@@ -974,6 +1050,14 @@ def plan_selective_erd_updates(
         can_reuse, reason = can_reuse_erd_artifact(
             candidate, expected_fp, workspace_root=workspace_root
         )
+        if (
+            len(updated_ir.get("erd_diagrams", [])) != 1
+            or erd.get("level") != 1
+            or erd.get("diagram_type") != "db-schema"
+            or erd.get("stub_tables")
+            or set(erd.get("tables", [])) != {table_key(t) for t in updated_ir["tables"]}
+        ):
+            can_reuse, reason = False, "requires_single_complete_overall_erd"
         entry = {
             "id": erd_id,
             "level": erd.get("level"),
@@ -1056,18 +1140,30 @@ def main() -> None:
         type=Path,
         help="Output diff report JSON path",
     )
+    parser.add_argument("--scoped-modules", nargs="*", default=None)
+    parser.add_argument("--scoped-tables", nargs="*", default=None)
     args = parser.parse_args()
 
     try:
         prev_ir = load_json(args.previous)
         curr_ir = load_json(args.current)
         rename_spec = load_json(args.renames) if args.renames else None
-        report = diff_ir(prev_ir, curr_ir, input_scope=args.scope, renames=rename_spec)
-    except (IRDiffError, FileNotFoundError, json.JSONDecodeError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        report = diff_ir(
+            prev_ir,
+            curr_ir,
+            input_scope=args.scope,
+            renames=rename_spec,
+            scoped_modules=args.scoped_modules,
+            scoped_tables=args.scoped_tables,
+        )
+        out_path = save_json(report, args.output)
+    except (IRDiffError, OSError, ValueError, KeyError, TypeError) as exc:
+        print(
+            json.dumps({"error": "DIFF-INPUT", "message": str(exc)}, ensure_ascii=False),
+            file=sys.stderr,
+        )
         sys.exit(1)
 
-    out_path = save_json(report, args.output)
     s = report["summary"]
     print(
         f"Diff complete (scope={report['input_scope']}, total={s['total_changes']}, "

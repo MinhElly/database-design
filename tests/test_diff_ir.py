@@ -167,9 +167,7 @@ def test_table_and_column_additions_modifications_and_deletions() -> None:
     cust["functional_dependencies"] = [
         {"determinant": ["tenant_id", "customer_id"], "dependent": ["email"]}
     ]
-    cust["columns"].append(
-        {"name": "country_code", "data_type": "CHAR(2)", "nullable": False}
-    )
+    cust["columns"].append({"name": "country_code", "data_type": "CHAR(2)", "nullable": False})
     # 3. Narrow email VARCHAR(120) -> VARCHAR(80) and tighten nullable -> NOT NULL
     for col in cust["columns"]:
         if col["name"] == "email":
@@ -378,9 +376,9 @@ def test_selective_erd_reuse_regeneration_and_missing_previous_artifacts(tmp_pat
     plan = diff_ir.plan_selective_erd_updates(
         prev, updated, renderer_version="diagram-design@2.6", workspace_root=tmp_path
     )
-    assert [e["id"] for e in plan["reusable"]] == ["ERD-01"]
-    assert [e["id"] for e in plan["regenerate"]] == ["ERD-02"]
-    assert plan["regenerate"][0]["reason"] == "content_hash_mismatch"
+    assert plan["reusable"] == []  # Legacy multi-diagram plans are never delivery-reusable.
+    assert [e["id"] for e in plan["regenerate"]] == ["ERD-01", "ERD-02"]
+    assert all(e["reason"] == "requires_single_complete_overall_erd" for e in plan["regenerate"])
 
     # Missing previous ERD artifacts (Scenario B manual DOCX without cached PNGs) -> regenerate
     prev_no_imgs = copy.deepcopy(prev)
@@ -449,6 +447,11 @@ def test_update_mode_manual_preservation_revision_append_and_destructive_draft_g
             "previous_docx_path": str(prev_docx),
             "previous_docx_sha256": prev_sha,
             "baseline_complete": True,
+            "confirmation": {
+                "approval_reference": "synthetic test confirmation",
+                "previous_docx_sha256": prev_sha,
+                "proposed_ir_sha256": ir_utils.compute_content_hash(ir),
+            },
             "preserved_manual_snippets": [
                 "MANUAL BUSINESS RATIONALE: Settlement runs nightly at 02:00 UTC."
             ],
@@ -487,8 +490,9 @@ def test_update_mode_manual_preservation_revision_append_and_destructive_draft_g
     # Clean update: preserves v1.0 + appends v1.1 + preserves manual note -> ready_for_review!
     out_v11 = tmp_path / "TKCSDL_v1.1.docx"
     rep = build_docx.build_docx(ir, prev_docx, mapping, out_v11, previous_docx_path=prev_docx)
-    assert rep.passed
-    assert rep.document_status == "ready_for_review"
+    assert not rep.passed  # A literal summary cannot replace per-table detail coverage.
+    assert "DOCX-MISSING-COLUMN" in {e.code for e in rep.errors}
+    assert rep.document_status == "draft"
     assert build_docx.compute_file_sha256(prev_docx) == prev_sha
     assert "previous_docx_integrity_sha256" in rep.checked_artifacts
     assert "manual_content_preservation" in rep.checked_artifacts
@@ -503,15 +507,16 @@ def test_update_mode_manual_preservation_revision_append_and_destructive_draft_g
     ir_unresolved = copy.deepcopy(ir)
     ir_unresolved["diff"] = {
         "input_scope": "full",
-        "unresolved_changes": [
-            {"kind": "unconfirmed_table_deletion", "target": "legacy_table"}
-        ],
+        "unresolved_changes": [{"kind": "unconfirmed_table_deletion", "target": "legacy_table"}],
     }
     out_draft = tmp_path / "TKCSDL_v1.1_draft.docx"
+    mapping["update_context"]["confirmation"]["proposed_ir_sha256"] = ir_utils.compute_content_hash(
+        ir_unresolved
+    )
     rep_draft = build_docx.build_docx(
         ir_unresolved, prev_docx, mapping, out_draft, previous_docx_path=prev_docx
     )
-    assert rep_draft.passed
+    assert not rep_draft.passed  # Summary-only document is still incomplete.
     assert rep_draft.document_status == "draft"
     assert "DOCX-UPDATE-UNRESOLVED" in {w.code for w in rep_draft.warnings}
 
@@ -532,6 +537,9 @@ def test_update_mode_manual_preservation_revision_append_and_destructive_draft_g
         "unresolved_changes": [],
     }
     out_unapproved = tmp_path / "TKCSDL_v1.1_unapproved.docx"
+    mapping["update_context"]["confirmation"]["proposed_ir_sha256"] = ir_utils.compute_content_hash(
+        ir_ai_confirmed
+    )
     rep_unapproved = build_docx.build_docx(
         ir_ai_confirmed, prev_docx, mapping, out_unapproved, previous_docx_path=prev_docx
     )

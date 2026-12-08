@@ -4,7 +4,7 @@ This reference guides **Step 1 (Understand)** when extracting Excel workbooks vi
 
 > **Real Workbook Compatibility Notes (Sanitized):** `scripts/parse_input.py` has been verified against a real internal multi-sheet `Input CSDL` workbook without hardcoding its sheet names or layout. Key structural patterns observed (never assumed universal):
 > - **Multi-section overview sheets:** A single overview tab may stack multiple sections vertically (header banner, conventions, revision log, table catalog with internal hyperlinks and dynamic `COUNTA`/`INDIRECT` formulas, and a relationship matrix with cardinality dropdowns) starting at an offset column rather than `A1`.
-> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds are normal BA input. Preserve them in Raw Input, then choose appropriate length/precision in Design IR using business semantics and record the rationale/status. Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
+> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds are normal BA input. Preserve them in `input_data_type`, then propose suitable missing length/precision with `status: "proposed"` and `design_rationale` (surfaces as a `QA-INPUT-BOUND-PROPOSED` warning for Dev/SA review; altering an explicitly supplied BA type or bound still requires user confirmation). Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
 > - **Pre-filled blank template tabs:** A template worksheet for new tables may contain pre-filled row-numbering formulas (`=IF(...,"",ROW()-...)`), so `is_empty` is `false` even though zero business fields are populated. Identify and skip unfilled template tabs by inspecting their content, never by `is_empty` alone.
 > - **Inline prose keys:** Primary/foreign/unique semantics may appear inside business description text or a separate relationship matrix rather than a dedicated `Key` column.
 
@@ -138,7 +138,7 @@ Inspect every sheet's `visibility`, `is_empty`, `used_range`, top rows, merged t
   - Nullability: `Null`, `Nullable`, `Bắt buộc`, `Required`, `NOT NULL`
   - Keys & refs: `Khóa`, `Key`, `PK`, `FK`, `Unique`, `Tham chiếu`, `FK Ref`, `Referenced Table`
   - Meaning & rules: `Mô tả`, `Diễn giải`, `Description`, `Ghi chú`, `Notes`, `Default`, `Mặc định`, `Constraint`, `Ràng buộc`
-  - Resolve boolean flags according to the header's meaning: Required=Y or Nullable=N explicitly means `input_required: true`. Store designed physical `nullable` separately. Choose bounds for unparameterized types during design; do not copy a generic dropdown type into an unfinished physical specification.
+  - Resolve boolean flags according to the header's meaning: Required=Y or Nullable=N explicitly means `input_required: true`. Preserve input nullable; ask for adjustment if incompatible with a designed PK. Propose missing bounds on unbounded BA types with `status: "proposed"` (warning + chat disclosure); obtain confirmation before altering explicitly supplied types/bounds.
 
 ### 3.3. Interpret Formatting, Comments, Formulas & Data Validations
 
@@ -149,16 +149,16 @@ Inspect every sheet's `visibility`, `is_empty`, `used_range`, top rows, merged t
   - When `cached_value_available: true`, use `cached_value` with awareness of the underlying `formula`.
   - When `cached_value_available: false`, **never fabricate a computed result**. Inspect whether the formula is purely presentational (e.g., row numbering `=ROW()-1` or summary counts) or business-critical; if business-critical, log a finding (`needs_confirmation: true`).
 
-### 3.4. Distinguish Explicit vs Inferred Requirements (`confirmation_status`)
+### 3.4. Distinguish Explicit vs Inferred Requirements (`status`)
 
-Use the Design IR's `confirmation_status` enum consistently:
+Set the `status` field on tables, columns, constraints, indexes, partitions, triggers, modules, workloads, functional dependencies, and findings using the Design IR's `$defs/confirmation_status` enum (do **not** write a `confirmation_status` key on these objects—`confirmation_status` is used only on `ir.diff.changes`):
 
 - **`confirmed`:** Explicitly stated in the Excel workbook (or confirmed stakeholder spec) with verifiable `sources` coordinates.
 - **`inferred`:** Deduced from UI mockups, naming conventions, indirect notes, or cross-sheet hints (also set `needs_confirmation: true` where supported).
-- **`proposed`:** Designer-selected technical choices absent from BA input (PK/FK, normalized child tables, type bounds, defaults, indexes, partition decisions or DBMS target). These choices are part of the requested design; record rationale and `auto_suggested: true` without waiting for BA to supply technical specifications.
+- **`proposed`:** Designer-selected technical choices absent from BA input (PK/FK, normalized child tables, defaults, indexes or partition decisions). These choices are part of the requested design; record rationale and `auto_suggested: true` without waiting for BA to supply technical specifications.
 - **`pending_confirmation`:** Incomplete, ambiguous, or DBMS/workload-dependent decisions awaiting stakeholder sign-off.
 
-**Do not fabricate business facts. Do perform technical design.** Preserve source values separately and select defensible technical parameters under the requested design scope. Use `design_context` for the proposed DBMS, assumptions and rationale, and `design_rationale` on columns for selected bounds. Estimated workloads must be labelled assumptions, never reported as measurements. Ask only when a business ambiguity or compatibility requirement cannot be safely resolved from context.
+**Do not fabricate business facts. Do perform technical design.** Preserve source values separately and select defensible technical parameters under the requested design scope. There is no default DBMS: retain null/unknown and ask when needed. Preserve input type/nullable/filter and require confirmation for corrections; keep rationale in design_rationale. Estimated workloads must be labelled assumptions, never reported as measurements. Ask only when a business ambiguity or compatibility requirement cannot be safely resolved from context.
 
 Use `chưa cấp` for unknown organizational metadata, not as a substitute for a technical choice. Display final designed SQL bounds using the shared formatter; no artificial storage-length marker for native/fixed types. Nullable is N only for `input_required: true`, otherwise empty. An absent FK and false/unknown Unique are empty. Keep traceability in `sources`/QA and report the input files in chat, not at the start of every table. The change-log operation date can use the actual execution date in the user's timezone; it is not a sign-off date.
 
@@ -191,5 +191,5 @@ When information is missing, duplicated, or conflicting across sheets or mockups
 2. Record a structured item in `ir.findings` referencing all conflicting `sources` locations.
 3. Explicitly assess and state whether the uncertainty is:
    - **Blocking logical design** (e.g., contradictory entity ownership, missing column types/meanings that prevent modeling, unresolvable FK target).
-   - **Technical design responsibility** (generic types, absent PK/FK/index/partition/DBMS details → develop a reasoned proposed physical design and label assumptions). A real deployment compatibility conflict can block finalization; ordinary BA omissions do not.
+   - **Technical design responsibility** (absent PK/FK/index/partition details → propose design with rationale; missing bounds on unbounded BA types → propose with `status: "proposed"` and warning; altering explicit BA type/bounds/nullable → obtain confirmation; unknown DBMS → ask when needed). A real deployment compatibility conflict can block finalization; ordinary BA omissions do not.
    - **Non-blocking / advisory** (e.g., minor description mismatch between catalog and detail sheet → adopt the more specific source as working value and flag for stakeholder confirmation).

@@ -22,7 +22,9 @@ def test_shared_installation_is_clean_idempotent_and_check_is_read_only(project)
     result = install(project)
     shared = Path(result["shared_skill"])
     claude = Path(result["claude_skill"])
-    assert claude.resolve() == shared
+    assert result["claude_mode"] in {"copy", "link"}
+    if result["claude_mode"] == "link":
+        assert claude.resolve() == shared
     assert {p.relative_to(shared).as_posix() for p in shared.rglob("*") if p.is_file()} == set(
         SKILL_FILES
     )
@@ -37,16 +39,25 @@ def test_shared_installation_is_clean_idempotent_and_check_is_read_only(project)
 def test_direct_installer_cli_from_other_cwd(project, tmp_path):
     for mode in ([], ["--check"]):
         process = subprocess.run(
-            [sys.executable, str(SOURCE_ROOT / "install_skill.py"),
-             "--project-root", str(project), *mode],
-            cwd=tmp_path, capture_output=True, encoding="utf-8", check=False,
+            [
+                sys.executable,
+                str(SOURCE_ROOT / "install_skill.py"),
+                "--project-root",
+                str(project),
+                *mode,
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
         )
         assert process.returncode == 0, process.stderr
-        assert json.loads(process.stdout)["file_count"] == 18
+        assert json.loads(process.stdout)["file_count"] == len(SKILL_FILES)
 
 
 @pytest.mark.parametrize(
-    "relative", [".agents/skills/database-design", ".claude/skills/database-design"],
+    "relative",
+    [".agents/skills/database-design", ".claude/skills/database-design"],
 )
 def test_existing_foreign_installation_is_preserved(project, relative):
     existing = project / relative
@@ -87,7 +98,10 @@ def test_discovery_link_escape_is_rejected(project, tmp_path, relative):
     outside.mkdir()
     link = project / relative
     link.parent.mkdir(parents=True, exist_ok=True)
-    _link_directory(link, outside)
+    try:
+        _link_directory(link, outside)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("Environment does not permit creating symlinks or NTFS junctions")
     with pytest.raises(ValueError):
         install(project)
     assert list(outside.iterdir()) == []

@@ -307,9 +307,7 @@ def test_erd_fingerprint_sensitivity_and_artifact_reuse(tmp_path: Path) -> None:
     assert ok and reason == "reusable"
 
     # Stale hash -> not reusable
-    ok_stale, reason_stale = ir_utils.can_reuse_erd_artifact(
-        erd, "0" * 64, workspace_root=tmp_path
-    )
+    ok_stale, reason_stale = ir_utils.can_reuse_erd_artifact(erd, "0" * 64, workspace_root=tmp_path)
     assert not ok_stale and reason_stale == "content_hash_mismatch"
 
     # Corrupted PNG -> not reusable
@@ -374,6 +372,7 @@ def test_single_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
     ir["erd_diagrams"][0]["diagram_type"] = "db-schema"
     for erd, png in zip(ir["erd_diagrams"], (erd0_png,), strict=True):
         erd["image_path"] = str(png)
+        erd["renderer_version"] = "diagram-design@2.6"
         erd["content_hash"] = ir_utils.compute_erd_fingerprint(
             ir, erd, renderer_version="diagram-design@2.6"
         )
@@ -487,7 +486,7 @@ def test_single_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
     rep_draft = build_docx.build_docx(
         ir, tpl, _make_mapping(semantic_done=False), out_draft, workspace_root=tmp_path
     )
-    assert rep_draft.passed
+    assert rep_draft.passed, rep_draft.errors
     assert rep_draft.document_status == "draft"
     assert "DOCX-ERD-REVIEW-PENDING" in {w.code for w in rep_draft.warnings}
 
@@ -496,8 +495,8 @@ def test_single_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
     rep_ready = build_docx.build_docx(
         ir, tpl, _make_mapping(semantic_done=True), out_ready, workspace_root=tmp_path
     )
-    assert rep_ready.passed
-    assert rep_ready.document_status == "ready_for_review"
+    assert rep_ready.passed, rep_ready.errors
+    assert rep_ready.document_status == "draft"  # Rendering is a separate gate.
     assert len(rep_ready.embedded_erd_blocks) == 1
     assert all(b["has_drawing_in_block"] for b in rep_ready.embedded_erd_blocks)
 
@@ -506,9 +505,7 @@ def test_single_erd_embedding_aspect_ratio_cover_preservation_and_ready_gate(
     wide_ratio = wide_blk["embedded_width_inches"] / wide_blk["embedded_height_inches"]
     assert wide_blk["embedded_width_inches"] <= wide_blk["available_width_inches"]
     assert abs(wide_ratio - 2.0) < 0.02
-    tall_w, tall_h = build_docx._fit_image_dimensions_inches(
-        800, 2400, avail_w=6.0, avail_h=9.0
-    )
+    tall_w, tall_h = build_docx._fit_image_dimensions_inches(800, 2400, avail_w=6.0, avail_h=9.0)
     assert tall_w <= 6.0 and tall_h <= 9.0
     assert abs(tall_w / tall_h - (1 / 3)) < 0.02
 

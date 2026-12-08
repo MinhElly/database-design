@@ -138,8 +138,6 @@ def _extract_formula_expression(value: Any, *, data_type: str | None) -> tuple[s
         if isinstance(text, str):
             return text, True
         return str(value), False
-    if isinstance(value, str) and value.startswith("="):
-        return value, False
     text = getattr(value, "text", None)
     if isinstance(text, str) and text.startswith("="):
         return text, True
@@ -231,11 +229,19 @@ def extract_workbook(
         from openpyxl.utils.exceptions import InvalidFileException
     except ImportError as exc:  # pragma: no cover - environment dependency guard
         raise WorkbookExtractionError(
-            "openpyxl is required to extract Excel workbooks. "
-            "Install it with: pip install openpyxl"
+            "openpyxl is required to extract Excel workbooks. Install it with: pip install openpyxl"
         ) from exc
 
     path = _validate_workbook_path(Path(input_path))
+    # Bound decompressed XML before openpyxl materializes two workbook views.
+    try:
+        with zipfile.ZipFile(path) as archive:
+            if sum(item.file_size for item in archive.infolist()) > 256 * 1024 * 1024:
+                raise WorkbookExtractionError(
+                    "Workbook expands beyond the 256 MiB extraction limit."
+                )
+    except (zipfile.BadZipFile, OSError) as exc:
+        raise WorkbookExtractionError(f"Failed to read workbook '{path.name}': {exc}") from exc
     content_sha256 = compute_file_sha256(path)
     file_size_bytes = path.stat().st_size
 
@@ -253,9 +259,7 @@ def extract_workbook(
             keep_links=False,
         )
     except (InvalidFileException, zipfile.BadZipFile, KeyError, ParseError, OSError) as exc:
-        raise WorkbookExtractionError(
-            f"Failed to read workbook '{path.name}': {exc}"
-        ) from exc
+        raise WorkbookExtractionError(f"Failed to read workbook '{path.name}': {exc}") from exc
 
     try:
         all_sheet_names = list(wb_formula.sheetnames)
@@ -287,6 +291,9 @@ def extract_workbook(
             tab_index = all_sheet_names.index(name)
             ws_f = wb_formula[name]
             ws_v = wb_values[name]
+            if not hasattr(ws_f, "merged_cells"):
+                warnings.append(f"Skipped non-worksheet tab '{name}' (Chartsheet).")
+                continue
 
             visibility = getattr(ws_f, "sheet_state", "visible") or "visible"
             if visibility == "visible":
@@ -467,7 +474,7 @@ def extract_workbook(
         if total_missing_cache > 0:
             warnings.append(
                 f"{total_missing_cache} formula cell(s) have no cached value in the workbook; "
-                "formulas are not evaluated."
+                "formulas are not evaluated. Open and save in Excel to refresh important values."
             )
 
         return {
@@ -520,11 +527,15 @@ def main() -> None:
 
     try:
         raw_input = extract_workbook(args.input, sheet_names=args.sheets)
-    except WorkbookExtractionError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(1)
+        out_path = save_json(raw_input, args.output)
+    except (WorkbookExtractionError, OSError, ValueError) as exc:
+        import json
 
-    out_path = save_json(raw_input, args.output)
+        print(
+            json.dumps({"error": "INPUT-WORKBOOK", "message": str(exc)}, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        sys.exit(1)
     summary = raw_input["summary"]
     print(
         f"Extracted {summary['sheet_count']} sheet(s) "

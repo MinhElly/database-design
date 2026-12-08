@@ -2,7 +2,7 @@
 
 This reference guides **Step 1 (Understand)** through **Step 6 (Review)** when updating an existing **TKCSDL `.docx`** rather than creating a new specification from scratch. Update Mode shares the same six-step workflow as Create Mode.
 
-Apply the output conventions in [SKILL.md](../SKILL.md): only document Part 2 is developed; Parts 3–7 contain `N/A`; the cover has no draft label and unsupplied metadata is `chưa cấp`. These explicit changes supersede preservation of old/sample text in excluded parts. Keep the previous source unchanged and reconstruct its full baseline separately; do not silently discard source facts to pass document QA.
+Apply the output conventions in [output-contract.md](output-contract.md): only document Part 2 is developed; Parts 3–7 contain `N/A`; the cover has no draft label and unsupplied metadata is `chưa cấp`. These explicit changes supersede preservation of old/sample text in excluded parts. Keep the previous source unchanged and reconstruct its full baseline separately; do not silently discard source facts to pass document QA.
 
 ---
 
@@ -10,7 +10,7 @@ Apply the output conventions in [SKILL.md](../SKILL.md): only document Part 2 is
 
 Activate Update Mode whenever the user supplies a previous TKCSDL `.docx` to update based on new Input CSDL workbooks, mockups, or change requests.
 
-- **Required:** Previous TKCSDL `.docx`, runtime internal DOCX template (mandatory), and updated schema input (Input CSDL workbook / change description).
+- **Required:** Previous TKCSDL `.docx`, runtime internal DOCX template (mandatory), and updated standard Input CSDL workbook.
 - **Optional:** Previous Design IR JSON (when available), UI mockups, explicit rename confirmation list, and previously rendered ERD artifacts.
 - **Never** overwrite the previous TKCSDL `.docx` or the original internal template.
 
@@ -65,12 +65,7 @@ Python **never** infers semantic renames. If the AI suspects a table or column r
 Run deterministic structural comparison via `scripts/diff_ir.py`:
 
 ```bash
-<python-interpreter> "<skill-root>/scripts/diff_ir.py" \
-  --previous previous_ir.json \
-  --current updated_ir.json \
-  --scope partial \
-  [--renames renames.json] \
-  --output diff_report.json
+<python-interpreter> "<skill-root>/scripts/diff_ir.py" --previous previous_ir.json --current updated_ir.json --scope partial [--renames renames.json] --output diff_report.json
 ```
 
 `scripts/diff_ir.py` validates both IRs, compares collections order-insensitively while preserving **order-sensitive** structures (composite PK/FK column order, index column order, partition key order), distinguishes **metadata-only** changes from **physical schema** changes, discovers direct structural FK dependencies, and emits a deterministic `diff_report.json` (`diff_version: "1.0.0"`) compatible with `ir.diff`.
@@ -95,7 +90,7 @@ Previous TKCSDL documents often contain manually written business explanations, 
 Safe copy-based update strategy (reusing `scripts/build_docx.py`):
 1. Identify managed DB design blocks separately from manually maintained content.
 2. **Never** overwrite the previous `.docx` or the original internal template.
-3. Where compatible, populate a **copy of the previous `.docx`** (preserving untouched manual sections in place); if regeneration from the internal template copy is necessary, explicitly map and transfer unaffected manual content.
+3. Populate a **copy of the previous `.docx`** after checking standard-template structure; use it as both --template and --previous-docx. If incompatible, stop and show the exact incompatibility rather than silently rebuilding and losing manual content.
 4. **Clear prior approval/sign-off** so previous signatures/dates are never presented as approval of the new version. Display `chưa cấp` where new approval details have not been supplied; do not add a draft/unapproved cover stamp.
 5. Report any unsupported Word features (`tracked_changes`, `word_comments`, `embedded_ole_objects`) or untransferable sections honestly and keep the deliverable in **`draft`** status.
 6. Record key preserved manual snippets in `mapping.update_context.preserved_manual_snippets` so Document QA verifies zero silent content loss.
@@ -117,8 +112,8 @@ The updated delivery has one overall `level: 1`, `diagram_type: "db-schema"` ERD
 
 Use the deterministic ERD fingerprinting helpers via `scripts.diff_ir.plan_selective_erd_updates(previous_ir, updated_ir, ...)` (which delegates to `project_erd_scope`, `compute_erd_fingerprint`, and `can_reuse_erd_artifact`):
 
-- **Reuse** an ERD only when its fingerprint (tables, columns, keys, stubs, scope, brand/layout config, renderer version) is unchanged AND its PNG/spec artifacts exist and pass validation.
-- **Regenerate** only affected diagrams (or any diagram whose previous artifact/fingerprint is missing, stale, or corrupted—never assume old embedded DOCX images remain valid).
+- **Reuse** an ERD only when its fingerprint (tables, columns, keys, scope, brand/layout config, renderer version) is unchanged AND its PNG/spec artifacts exist and pass validation.
+- **Regenerate** the single overall diagram whenever stale/missing/corrupt or the plan is legacy; never assume an old embedded image is current.
 - Revalidate both reused and regenerated PNGs with `qa_check.py --stage delivery --check-erd-artifacts` before embedding via `scripts/build_docx.py`.
 
 ---
@@ -130,3 +125,34 @@ Run `scripts/build_docx.py build` / `verify` with `--previous-docx <previous_tkc
 - Verifies all required Updated IR design content, preserved manual snippets (`DOCX-MANUAL-CONTENT-LOST`), expected revision history versions (`DOCX-REVISION-MISSING`), and embedded ERDs.
 - Keeps `document_status = "draft"` whenever unresolved destructive/update changes (`ir.diff.unresolved_changes`), incomplete baseline reconstruction (`baseline_complete: false`), unsupported Word features, pending ERDs, or unknown DBMS remain.
 - Continues distinguishing **`draft`**, **`ready_for_review`**, and **human-approved final delivery** (reporting visual DOCX rendering as unchecked unless actually rendered and inspected).
+
+
+## Confirmation is required for every update
+
+Build a concrete complete proposed IR and schema/document change summary first.
+Ask the user to confirm before applying changes, even when all are additive.
+Record actual approval evidence and previous DOCX/proposed IR hashes using the
+confirmation contract in [doc-structure.md](doc-structure.md). This authorization
+is specific to the shown update; changed files/IR require renewed confirmation.
+Input type/nullable corrections also require confirmation. Do not infer approval
+from `confirmed: true` in a rename specification or a broad update request.
+
+Example renames.json:
+
+```json
+{
+  "tables": [{"previous": "app.customer", "current": "app.client", "confirmed": true}],
+  "columns": [{"table": "app.customer", "previous": "id", "current": "client_id", "confirmed": true}]
+}
+```
+
+Column rename table keys refer to baseline tables. For partial input the diff
+validator remaps preserved dependent FKs for confirmed renames; the agent must
+merge those remapped references into the complete proposed IR as well. The diff
+report is not a merged database design. Explicit --scoped-modules and
+--scoped-tables lists document scope; they do not authorize deletion.
+
+Destructive change approval must identify the affected changes in chat; record
+approved_by/approval_reference on those changes and remove only the corresponding
+resolved entries from unresolved_changes. A generic update confirmation is not
+permission for an undisclosed destructive effect. Preserve original IR separately.

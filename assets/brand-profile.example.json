@@ -1,5 +1,5 @@
 {
-  "profile_name": "company-default",
+  "profile_name": "template-derived-example",
   "font_family": "Segoe UI, Arial, sans-serif",
   "mono_font_family": "Consolas, Courier New, monospace",
   "palette": {
@@ -12,11 +12,12 @@
     "text": "#0F172A",
     "muted_text": "#64748B",
     "pk_badge": "#FEF3C7",
-    "fk_badge": "#E0F2FE",
-    "stub_fill": "#F1F5F9"
+    "fk_badge": "#E0F2FE"
   },
   "export": {
     "format": "png",
-    "scale": 3
-  }
+    "scale": 2,
+    "max_pixels": 64000000
+  },
+  "template_content_sha256": "<sha256-of-runtime-template>"
 }

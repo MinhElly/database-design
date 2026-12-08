@@ -81,6 +81,7 @@ def _make_synthetic_ir(
 ) -> dict[str, Any]:
     erd_entry: dict[str, Any] = {
         "id": "ERD-ALL",
+        "renderer_version": "diagram-design@2.6",
         "level": 1,
         "diagram_type": "db-schema",
         "module": "core",
@@ -181,11 +182,7 @@ def _make_mapping_for_template(
     *,
     update_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    para_by_text = {
-        el["text"]: el
-        for el in inspection["elements"]
-        if el["kind"] == "paragraph"
-    }
+    para_by_text = {el["text"]: el for el in inspection["elements"] if el["kind"] == "paragraph"}
     erd_title_el = para_by_text["ERD Title: {{erd_title}}"]
     erd_img_el = para_by_text["{{erd_image}}"]
 
@@ -502,7 +499,7 @@ def test_cli_functional_execution_with_spaces_unicode_and_scripts_collision(
     assert res_verify.returncode == 0, res_verify.stderr
     verify_payload = json.loads(res_verify.stdout)
     assert verify_payload["passed"] is True
-    assert verify_payload["document_status"] == "ready_for_review"
+    assert verify_payload["document_status"] == "draft"  # No rendered pages were inspected.
 
     # Design IR remains portable (relative image_path/spec_path were not mutated to absolute)
     persisted_ir = json.loads(ir_path.read_text(encoding="utf-8"))
@@ -694,7 +691,9 @@ def test_workspace_path_safety_blocks_symlink_or_junction_escape(
     ir_spec_escape = _make_synthetic_ir(image_path="safe.png", spec_path=escape_rel)
     entry = ir_spec_escape["erd_diagrams"][0]
     reusable, reason = ir_utils.can_reuse_erd_artifact(
-        entry, entry["content_hash"], workspace_root=work_dir,
+        entry,
+        entry["content_hash"],
+        workspace_root=work_dir,
     )
     assert not reusable and reason == "spec_path_outside_workspace"
     assert not qa_check.evaluate_erd_artifacts(ir_spec_escape, workspace_root=work_dir).passed
@@ -751,6 +750,11 @@ def test_update_mode_and_selective_erd_reuse_with_relative_paths_from_other_cwd(
         insp,
         update_context={
             "previous_docx_sha256": prev_sha,
+            "confirmation": {
+                "approval_reference": "synthetic test confirmation",
+                "previous_docx_sha256": prev_sha,
+                "proposed_ir_sha256": ir_utils.compute_content_hash(updated_ir),
+            },
             "preserved_manual_snippets": [manual_snippet],
             "expected_revision_versions": ["1.0", "1.1"],
             "baseline_complete": True,
@@ -766,11 +770,15 @@ def test_update_mode_and_selective_erd_reuse_with_relative_paths_from_other_cwd(
         previous_docx_path=prev_docx,
     )
     assert report.passed is True, report.errors
-    assert report.document_status == "ready_for_review"
+    assert report.document_status == "draft"  # No rendered-page review evidence.
     assert ir_utils.compute_file_sha256(prev_docx) == prev_sha
     verified = build_docx.verify_docx(
-        prev_docx, updated_ir, mapping, out_docx,
-        workspace_root=work_dir, previous_docx_path=prev_docx,
+        prev_docx,
+        updated_ir,
+        mapping,
+        out_docx,
+        workspace_root=work_dir,
+        previous_docx_path=prev_docx,
     )
     assert verified.passed, verified.errors
 
@@ -802,7 +810,8 @@ def test_clean_skill_distribution_excludes_sensitive_and_local_files(tmp_path: P
 
 
 def test_clean_export_ignores_unlisted_files_inside_allowed_directories(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = _copy_clean_skill(tmp_path / "source")
     for rel in ("scripts/secret.py", "references/private.md", "assets/private.json", ".env"):
@@ -825,11 +834,14 @@ def test_reuse_and_qa_reject_bad_spec_with_valid_image(tmp_path: Path, bad_spec:
     ir = _make_synthetic_ir(image_path="image.png", spec_path=bad_spec)
     entry = ir["erd_diagrams"][0]
     reusable, reason = ir_utils.can_reuse_erd_artifact(
-        entry, entry["content_hash"], workspace_root=workspace,
+        entry,
+        entry["content_hash"],
+        workspace_root=workspace,
     )
     assert not reusable
-    assert reason == ("spec_file_missing" if bad_spec == "missing.svg"
-                      else "spec_path_outside_workspace")
+    assert reason == (
+        "spec_file_missing" if bad_spec == "missing.svg" else "spec_path_outside_workspace"
+    )
     assert not qa_check.evaluate_erd_artifacts(ir, workspace_root=workspace).passed
 
 

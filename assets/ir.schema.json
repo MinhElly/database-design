@@ -4,37 +4,67 @@
   "title": "TKCSDL Intermediate Representation (IR)",
   "description": "Unified JSON schema representing relational database design, source traceability, constraints, functional dependencies, physical recommendations, ERD metadata, mockup traceability, and update diffs.",
   "type": "object",
-  "required": ["ir_version", "metadata", "tables"],
+  "required": [
+    "ir_version",
+    "metadata",
+    "tables"
+  ],
   "$defs": {
     "confirmation_status": {
       "type": "string",
-      "enum": ["confirmed", "inferred", "pending_confirmation", "proposed"],
+      "enum": [
+        "confirmed",
+        "inferred",
+        "pending_confirmation",
+        "proposed"
+      ],
       "description": "Distinguishes confirmed source facts from AI-inferred or proposed design items."
     },
     "source_ref": {
       "type": "object",
       "description": "Traceability pointer back to the originating workbook, worksheet, cell/range, mockup, or document location.",
       "properties": {
-        "file": { "type": "string" },
-        "sheet": { "type": "string" },
+        "file": {
+          "type": "string"
+        },
+        "sheet": {
+          "type": "string"
+        },
         "location": {
           "type": "string",
           "description": "Cell, range, section heading, table caption, or screen identifier."
         },
         "source_type": {
           "type": "string",
-          "enum": ["excel", "mockup", "prev_docx", "manual", "inferred"]
+          "enum": [
+            "excel",
+            "mockup",
+            "prev_docx",
+            "manual",
+            "inferred"
+          ]
         },
-        "excerpt": { "type": "string" }
+        "excerpt": {
+          "type": "string"
+        }
       }
     },
     "denormalization_exception": {
       "type": "object",
       "properties": {
-        "approved": { "type": "boolean" },
-        "reason": { "type": "string" },
-        "approved_by": { "type": "string" },
-        "status": { "$ref": "#/$defs/confirmation_status" }
+        "approved": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "approved_by": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/confirmation_status"
+        },
+        "confirmation_status": false
       }
     }
   },
@@ -42,66 +72,143 @@
     "ir_version": {
       "type": "string",
       "description": "Independent semantic version of the IR schema format (current: 1.1.0).",
-      "examples": ["1.1.0"]
+      "examples": [
+        "1.1.0"
+      ]
     },
     "target_dbms": {
-      "type": ["string", "null"],
-      "enum": ["postgresql", "mysql", "sqlserver", "oracle", "sqlite", "generic", "unknown", null],
-      "description": "Design target DBMS. If selected by the designer rather than supplied, record proposed status and rationale in design_context; do not claim deployment approval."
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "postgresql",
+        "mysql",
+        "sqlserver",
+        "oracle",
+        "sqlite",
+        "generic",
+        "unknown",
+        null
+      ],
+      "description": "Supplied DBMS or null/unknown. No default is selected; ask when a DBMS-specific decision is necessary."
     },
     "target_dbms_version": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Target DBMS version (e.g., '16', '8.0', '2022', '19c'), or null when unknown."
     },
     "design_context": {
       "type": "object",
       "description": "Designer decisions and assumptions, distinct from BA-supplied facts.",
       "properties": {
-        "target_dbms_status": { "$ref": "#/$defs/confirmation_status" },
-        "rationale": { "type": "string" },
-        "assumptions": { "type": "array", "items": { "type": "string" } }
+        "target_dbms_status": {
+          "$ref": "#/$defs/confirmation_status"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
-    "brand_profile": { "type": "object", "description": "Template-derived palette/font roles and source template SHA-256 used by the ERD fingerprint." },
-    "layout_config": { "type": "object", "description": "ERD layout within existing template page dimensions; no foldouts or geometry changes without prior user approval." },
+    "brand_profile": {
+      "type": "object",
+      "description": "Template-derived palette/font roles and source template SHA-256 used by the ERD fingerprint."
+    },
+    "layout_config": {
+      "type": "object",
+      "description": "ERD layout within existing template page dimensions; no foldouts or geometry changes without prior user approval."
+    },
     "sources": {
       "type": "array",
       "description": "Top-level input files and artifacts inspected to construct this IR.",
-      "items": { "$ref": "#/$defs/source_ref" }
+      "items": {
+        "$ref": "#/$defs/source_ref"
+      }
     },
     "workload_context": {
       "type": "object",
       "description": "System-level workload, volume, retention, and convention context.",
       "properties": {
-        "access_pattern": { "type": "string" },
-        "concurrency_notes": { "type": "string" },
-        "retention_policy": { "type": "string" },
-        "naming_convention": { "type": "string" },
-        "notes": { "type": "string" }
+        "access_pattern": {
+          "type": "string"
+        },
+        "concurrency_notes": {
+          "type": "string"
+        },
+        "retention_policy": {
+          "type": "string"
+        },
+        "naming_convention": {
+          "type": "string"
+        },
+        "notes": {
+          "type": "string"
+        }
       }
     },
     "metadata": {
       "type": "object",
-      "required": ["system_name", "version"],
+      "required": [
+        "system_name",
+        "version"
+      ],
       "properties": {
-        "system_name": { "type": "string" },
-        "system_short_name": { "type": "string" },
-        "customer_name": { "type": "string" },
-        "project_code": { "type": "string" },
-        "doc_code": { "type": "string" },
-        "year": { "type": "string" },
-        "version": { "type": "string" },
+        "system_name": {
+          "type": "string"
+        },
+        "system_short_name": {
+          "type": "string"
+        },
+        "customer_name": {
+          "type": "string"
+        },
+        "project_code": {
+          "type": "string"
+        },
+        "doc_code": {
+          "type": "string"
+        },
+        "year": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
         "signoff": {
           "type": "object",
           "properties": {
-            "prepared_date": { "type": "string" },
-            "prepared_title": { "type": "string" },
-            "reviewer_1_date": { "type": "string" },
-            "reviewer_1_title": { "type": "string" },
-            "reviewer_2_date": { "type": "string" },
-            "reviewer_2_title": { "type": "string" },
-            "approver_date": { "type": "string" },
-            "approver_title": { "type": "string" }
+            "prepared_date": {
+              "type": "string"
+            },
+            "prepared_title": {
+              "type": "string"
+            },
+            "reviewer_1_date": {
+              "type": "string"
+            },
+            "reviewer_1_title": {
+              "type": "string"
+            },
+            "reviewer_2_date": {
+              "type": "string"
+            },
+            "reviewer_2_title": {
+              "type": "string"
+            },
+            "approver_date": {
+              "type": "string"
+            },
+            "approver_title": {
+              "type": "string"
+            }
           }
         }
       }
@@ -110,15 +217,35 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["change_date", "change_type", "old_version", "new_version", "change_desc"],
+        "required": [
+          "change_date",
+          "change_type",
+          "old_version",
+          "new_version",
+          "change_desc"
+        ],
         "properties": {
-          "change_date": { "type": "string" },
-          "change_location": { "type": "string" },
-          "change_type": { "type": "string" },
-          "change_source": { "type": "string" },
-          "old_version": { "type": "string" },
-          "change_desc": { "type": "string" },
-          "new_version": { "type": "string" }
+          "change_date": {
+            "type": "string"
+          },
+          "change_location": {
+            "type": "string"
+          },
+          "change_type": {
+            "type": "string"
+          },
+          "change_source": {
+            "type": "string"
+          },
+          "old_version": {
+            "type": "string"
+          },
+          "change_desc": {
+            "type": "string"
+          },
+          "new_version": {
+            "type": "string"
+          }
         }
       }
     },
@@ -126,15 +253,29 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name"],
+        "required": [
+          "name"
+        ],
         "properties": {
-          "name": { "type": "string" },
-          "description": { "type": "string" },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
           "source": {
             "type": "string",
-            "enum": ["sheet", "auto_clustered", "manual", "inferred"]
+            "enum": [
+              "sheet",
+              "auto_clustered",
+              "manual",
+              "inferred"
+            ]
           },
-          "status": { "$ref": "#/$defs/confirmation_status" }
+          "status": {
+            "$ref": "#/$defs/confirmation_status"
+          },
+          "confirmation_status": false
         }
       }
     },
@@ -142,36 +283,87 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "columns"],
+        "required": [
+          "name",
+          "columns"
+        ],
         "properties": {
           "schema": {
-            "type": ["string", "null"],
+            "type": [
+              "string",
+              "null"
+            ],
             "description": "Database schema/namespace when known; leave null or omit when unknown or not applicable."
           },
-          "name": { "type": "string", "minLength": 1 },
-          "module": { "type": "string" },
-          "description": { "type": "string" },
-          "manual_notes": { "type": "string" },
-          "is_high_volume": { "type": "boolean", "default": false },
-          "auto_suggested": { "type": "boolean", "default": false },
-          "status": { "$ref": "#/$defs/confirmation_status" },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "module": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "manual_notes": {
+            "type": "string"
+          },
+          "is_high_volume": {
+            "type": "boolean",
+            "default": false
+          },
+          "auto_suggested": {
+            "type": "boolean",
+            "default": false
+          },
+          "status": {
+            "$ref": "#/$defs/confirmation_status"
+          },
           "sources": {
             "type": "array",
-            "items": { "$ref": "#/$defs/source_ref" }
+            "items": {
+              "$ref": "#/$defs/source_ref"
+            }
           },
           "workload": {
             "type": "object",
             "description": "Table-level volume, growth, query pattern, and retention context.",
             "properties": {
-              "estimated_rows": { "type": ["integer", "string", "null"] },
-              "growth_rate": { "type": ["string", "null"] },
-              "read_write_ratio": { "type": ["string", "null"] },
+              "estimated_rows": {
+                "type": [
+                  "integer",
+                  "string",
+                  "null"
+                ]
+              },
+              "growth_rate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "read_write_ratio": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "key_query_patterns": {
                 "type": "array",
-                "items": { "type": "string" }
+                "items": {
+                  "type": "string"
+                }
               },
-              "retention_policy": { "type": ["string", "null"] },
-              "status": { "$ref": "#/$defs/confirmation_status" }
+              "retention_policy": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/$defs/confirmation_status"
+              },
+              "confirmation_status": false
             }
           },
           "denormalization_exception": {
@@ -181,43 +373,157 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["name", "data_type"],
+              "required": [
+                "name",
+                "data_type"
+              ],
               "properties": {
-                "name": { "type": "string", "minLength": 1 },
-                "data_type": { "type": "string", "minLength": 1 },
-                "length": { "type": ["integer", "string", "null"], "description": "Final supplied or designer-selected bound. Record rationale/status for a technical choice absent from BA input; native/fixed types do not require artificial lengths." },
-                "precision": { "type": ["integer", "null"], "minimum": 1 },
-                "scale": { "type": ["integer", "null"], "minimum": 0 },
-                "nullable": { "type": "boolean", "default": true },
-                "input_required": { "type": "boolean", "description": "True only when BA explicitly states Required/NOT NULL, with sources. Drives N-or-empty Word presentation independently of physical nullable." },
-                "design_rationale": { "type": "string", "description": "Reason for designer-selected type/bounds or other technical choices; retained in IR/QA, not inserted above tables." },
-                "unique": { "type": "boolean", "default": false },
-                "is_pk": { "type": "boolean", "default": false },
-                "is_fk": { "type": "boolean", "default": false },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "data_type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "length": {
+                  "type": [
+                    "integer",
+                    "string",
+                    "null"
+                  ],
+                  "description": "Bound from input; missing bounds on an unbounded BA type may be proposed with status='proposed' (QA warning), while changing an explicit BA bound requires confirmation."
+                },
+                "precision": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 1
+                },
+                "scale": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "nullable": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Physical nullability from input; ask for adjustment when incompatible with a selected PK."
+                },
+                "input_required": {
+                  "type": "boolean",
+                  "description": "True only when BA explicitly states Required/NOT NULL, with sources. Drives N-or-empty Word presentation independently of physical nullable."
+                },
+                "design_rationale": {
+                  "type": "string",
+                  "description": "Reason for designer-selected type/bounds or other technical choices; retained in IR/QA, not inserted above tables."
+                },
+                "unique": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "is_pk": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "is_fk": {
+                  "type": "boolean",
+                  "default": false
+                },
                 "fk_ref": {
                   "type": "object",
-                  "required": ["table", "column"],
+                  "required": [
+                    "table",
+                    "column"
+                  ],
                   "properties": {
-                    "schema": { "type": ["string", "null"] },
-                    "table": { "type": "string", "minLength": 1 },
-                    "column": { "type": "string", "minLength": 1 },
-                    "on_delete": { "type": "string" },
-                    "on_update": { "type": "string" }
+                    "schema": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "table": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "column": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "on_delete": {
+                      "type": "string"
+                    },
+                    "on_update": {
+                      "type": "string"
+                    }
                   }
                 },
-                "default": { "type": ["string", "null"] },
-                "description": { "type": "string" },
-                "manual_notes": { "type": "string" },
-                "auto_suggested": { "type": "boolean", "default": false },
-                "needs_confirmation": { "type": "boolean", "default": false },
-                "status": { "$ref": "#/$defs/confirmation_status" },
+                "default": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": {
+                  "type": "string"
+                },
+                "manual_notes": {
+                  "type": "string"
+                },
+                "auto_suggested": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "needs_confirmation": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "status": {
+                  "$ref": "#/$defs/confirmation_status"
+                },
                 "sources": {
                   "type": "array",
-                  "items": { "$ref": "#/$defs/source_ref" }
+                  "items": {
+                    "$ref": "#/$defs/source_ref"
+                  }
                 },
                 "denormalization_exception": {
                   "$ref": "#/$defs/denormalization_exception"
-                }
+                },
+                "input_data_type": {
+                  "type": "string",
+                  "description": "Exact SQL type/bounds taken from BA input. Do not change without confirmation."
+                },
+                "input_nullable": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Original input nullable; null means missing and requires a question."
+                },
+                "input_filter": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Input UI search/filter flag; a workload clue, never an automatic index instruction."
+                },
+                "input_adjustment_approval": {
+                  "type": "object",
+                  "properties": {
+                    "approved_by": {
+                      "type": "string"
+                    },
+                    "approval_reference": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "confirmation_status": false
               }
             }
           },
@@ -226,40 +532,80 @@
             "description": "Authoritative table-level constraints when present (required for composite keys and check constraints). Must stay consistent with column-level is_pk, is_fk, fk_ref, and unique flags.",
             "properties": {
               "primary_key": {
-                "type": ["object", "null"],
-                "required": ["columns"],
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "required": [
+                  "columns"
+                ],
                 "properties": {
-                  "name": { "type": "string" },
+                  "name": {
+                    "type": "string"
+                  },
                   "columns": {
                     "type": "array",
                     "minItems": 1,
-                    "items": { "type": "string", "minLength": 1 }
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
                   },
-                  "status": { "$ref": "#/$defs/confirmation_status" }
+                  "status": {
+                    "$ref": "#/$defs/confirmation_status"
+                  },
+                  "confirmation_status": false
                 }
               },
               "foreign_keys": {
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["columns", "ref_table", "ref_columns"],
+                  "required": [
+                    "columns",
+                    "ref_table",
+                    "ref_columns"
+                  ],
                   "properties": {
-                    "name": { "type": "string" },
+                    "name": {
+                      "type": "string"
+                    },
                     "columns": {
                       "type": "array",
                       "minItems": 1,
-                      "items": { "type": "string", "minLength": 1 }
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
-                    "ref_schema": { "type": ["string", "null"] },
-                    "ref_table": { "type": "string", "minLength": 1 },
+                    "ref_schema": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "ref_table": {
+                      "type": "string",
+                      "minLength": 1
+                    },
                     "ref_columns": {
                       "type": "array",
                       "minItems": 1,
-                      "items": { "type": "string", "minLength": 1 }
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
-                    "on_delete": { "type": "string" },
-                    "on_update": { "type": "string" },
-                    "status": { "$ref": "#/$defs/confirmation_status" }
+                    "on_delete": {
+                      "type": "string"
+                    },
+                    "on_update": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "$ref": "#/$defs/confirmation_status"
+                    },
+                    "confirmation_status": false
                   }
                 }
               },
@@ -267,15 +613,25 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["columns"],
+                  "required": [
+                    "columns"
+                  ],
                   "properties": {
-                    "name": { "type": "string" },
+                    "name": {
+                      "type": "string"
+                    },
                     "columns": {
                       "type": "array",
                       "minItems": 1,
-                      "items": { "type": "string", "minLength": 1 }
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
-                    "status": { "$ref": "#/$defs/confirmation_status" }
+                    "status": {
+                      "$ref": "#/$defs/confirmation_status"
+                    },
+                    "confirmation_status": false
                   }
                 }
               },
@@ -283,16 +639,31 @@
                 "type": "array",
                 "items": {
                   "type": "object",
-                  "required": ["expression"],
+                  "required": [
+                    "expression"
+                  ],
                   "properties": {
-                    "name": { "type": "string" },
+                    "name": {
+                      "type": "string"
+                    },
                     "columns": {
                       "type": "array",
-                      "items": { "type": "string", "minLength": 1 }
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
                     },
-                    "expression": { "type": "string", "minLength": 1 },
-                    "description": { "type": "string" },
-                    "status": { "$ref": "#/$defs/confirmation_status" }
+                    "expression": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "$ref": "#/$defs/confirmation_status"
+                    },
+                    "confirmation_status": false
                   }
                 }
               }
@@ -303,20 +674,34 @@
             "description": "Confirmed or inferred functional dependencies (determinant -> dependent) supporting normalization analysis.",
             "items": {
               "type": "object",
-              "required": ["determinant", "dependent"],
+              "required": [
+                "determinant",
+                "dependent"
+              ],
               "properties": {
                 "determinant": {
                   "type": "array",
                   "minItems": 1,
-                  "items": { "type": "string", "minLength": 1 }
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
                 "dependent": {
                   "type": "array",
                   "minItems": 1,
-                  "items": { "type": "string", "minLength": 1 }
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
-                "status": { "$ref": "#/$defs/confirmation_status" },
-                "notes": { "type": "string" }
+                "status": {
+                  "$ref": "#/$defs/confirmation_status"
+                },
+                "notes": {
+                  "type": "string"
+                },
+                "confirmation_status": false
               }
             }
           },
@@ -324,61 +709,126 @@
             "type": "array",
             "items": {
               "type": "object",
-              "required": ["name", "columns"],
+              "required": [
+                "name",
+                "columns"
+              ],
               "properties": {
-                "name": { "type": "string", "minLength": 1 },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
                 "columns": {
                   "type": "array",
                   "minItems": 1,
-                  "items": { "type": "string", "minLength": 1 }
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
                 },
-                "index_type": { "type": "string", "default": "btree" },
-                "unique": { "type": "boolean", "default": false },
-                "where": { "type": "string" },
+                "index_type": {
+                  "type": "string",
+                  "default": "btree"
+                },
+                "unique": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "where": {
+                  "type": "string"
+                },
                 "reason": {
                   "type": "string",
                   "description": "Workload or query-pattern justification for this index."
                 },
-                "auto_suggested": { "type": "boolean", "default": false },
-                "status": { "$ref": "#/$defs/confirmation_status" }
+                "auto_suggested": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "status": {
+                  "$ref": "#/$defs/confirmation_status"
+                },
+                "confirmation_status": false
               }
             }
           },
           "partition": {
-            "type": ["object", "null"],
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "strategy": {
                 "type": "string",
-                "enum": ["range", "hash", "list", "composite", "unknown"]
+                "enum": [
+                  "range",
+                  "hash",
+                  "list",
+                  "composite",
+                  "unknown"
+                ]
               },
               "key_columns": {
                 "type": "array",
                 "minItems": 1,
-                "items": { "type": "string", "minLength": 1 }
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               },
-              "granularity": { "type": "string" },
-              "retention": { "type": "string" },
+              "granularity": {
+                "type": "string"
+              },
+              "retention": {
+                "type": "string"
+              },
               "reason": {
                 "type": "string",
                 "description": "Workload, volume, growth, and retention rationale for partitioning."
               },
-              "auto_suggested": { "type": "boolean", "default": false },
-              "status": { "$ref": "#/$defs/confirmation_status" }
-            }
+              "auto_suggested": {
+                "type": "boolean",
+                "default": false
+              },
+              "status": {
+                "$ref": "#/$defs/confirmation_status"
+              },
+              "confirmation_status": false
+            },
+            "required": [
+              "strategy",
+              "key_columns"
+            ]
           },
           "triggers": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "name": { "type": "string" },
-                "timing": { "type": "string" },
-                "event": { "type": "string" },
-                "description": { "type": "string" },
-                "status": { "$ref": "#/$defs/confirmation_status" }
+                "name": {
+                  "type": "string"
+                },
+                "timing": {
+                  "type": "string"
+                },
+                "event": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "status": {
+                  "$ref": "#/$defs/confirmation_status"
+                },
+                "confirmation_status": false
               }
             }
-          }
+          },
+          "partition_rationale": {
+            "type": "string",
+            "description": "Rationale for no partition when partition is null, or explanation of the proposal."
+          },
+          "confirmation_status": false
         }
       }
     },
@@ -387,12 +837,24 @@
       "description": "Auto-generated business code rules.",
       "items": {
         "type": "object",
-        "required": ["code_name", "column_name", "code_rule"],
+        "required": [
+          "code_name",
+          "column_name",
+          "code_rule"
+        ],
         "properties": {
-          "code_name": { "type": "string" },
-          "table_name": { "type": "string" },
-          "column_name": { "type": "string" },
-          "code_rule": { "type": "string" }
+          "code_name": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "column_name": {
+            "type": "string"
+          },
+          "code_rule": {
+            "type": "string"
+          }
         }
       }
     },
@@ -400,9 +862,17 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["rule_id", "category", "severity", "target", "message"],
+        "required": [
+          "rule_id",
+          "category",
+          "severity",
+          "target",
+          "message"
+        ],
         "properties": {
-          "rule_id": { "type": "string" },
+          "rule_id": {
+            "type": "string"
+          },
           "category": {
             "type": "string",
             "enum": [
@@ -417,18 +887,44 @@
               "update"
             ]
           },
-          "severity": { "type": "string", "enum": ["error", "warning", "info"] },
-          "target": { "type": "string" },
-          "message": { "type": "string" },
-          "suggestion": { "type": "string" },
-          "evidence": { "type": "string" },
-          "auto_suggested": { "type": "boolean", "default": true },
-          "needs_confirmation": { "type": "boolean", "default": true },
-          "status": { "$ref": "#/$defs/confirmation_status" },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ]
+          },
+          "target": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "suggestion": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "auto_suggested": {
+            "type": "boolean",
+            "default": true
+          },
+          "needs_confirmation": {
+            "type": "boolean",
+            "default": true
+          },
+          "status": {
+            "$ref": "#/$defs/confirmation_status"
+          },
           "sources": {
             "type": "array",
-            "items": { "$ref": "#/$defs/source_ref" }
-          }
+            "items": {
+              "$ref": "#/$defs/source_ref"
+            }
+          },
+          "confirmation_status": false
         }
       }
     },
@@ -436,48 +932,150 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["id", "level", "title", "tables"],
+        "required": [
+          "id",
+          "level",
+          "title",
+          "tables"
+        ],
         "properties": {
-          "id": { "type": "string" },
-          "level": { "type": "integer", "enum": [1, 2] },
-          "diagram_type": { "type": "string", "enum": ["er", "db-schema"] },
-          "module": { "type": "string" },
-          "title": { "type": "string" },
-          "caption": { "type": "string" },
-          "tables": { "type": "array", "items": { "type": "string" } },
-          "stub_tables": { "type": "array", "items": { "type": "string" } },
-          "content_hash": { "type": "string" },
-          "spec_path": { "type": "string" },
-          "image_path": { "type": "string" }
+          "id": {
+            "type": "string"
+          },
+          "level": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "diagram_type": {
+            "type": "string",
+            "enum": [
+              "er",
+              "db-schema"
+            ]
+          },
+          "module": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "stub_tables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "spec_path": {
+            "type": "string"
+          },
+          "image_path": {
+            "type": "string"
+          },
+          "renderer_version": {
+            "type": "string"
+          }
         }
       }
     },
     "mockup_trace": {
       "type": "object",
       "properties": {
-        "mappings": { "type": "array", "items": { "type": "object" } },
-        "unmapped_screen_fields": { "type": "array", "items": { "type": "object" } },
-        "unmapped_db_columns": { "type": "array", "items": { "type": "string" } }
+        "mappings": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "unmapped_screen_fields": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "unmapped_db_columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "diff": {
       "type": "object",
       "description": "Populated in update mode.",
       "properties": {
-        "base_version": { "type": "string" },
-        "target_version": { "type": "string" },
+        "base_version": {
+          "type": "string"
+        },
+        "target_version": {
+          "type": "string"
+        },
         "input_scope": {
           "type": "string",
-          "enum": ["full", "partial", "unknown"],
+          "enum": [
+            "full",
+            "partial",
+            "unknown"
+          ],
           "description": "Distinguishes full-schema replacement input from partial-update input."
         },
-        "scoped_modules": { "type": "array", "items": { "type": "string" } },
-        "scoped_tables": { "type": "array", "items": { "type": "string" } },
-        "changes": { "type": "array", "items": { "type": "object" } },
-        "breaking_changes": { "type": "array", "items": { "type": "object" } },
-        "unresolved_changes": { "type": "array", "items": { "type": "object" } },
-        "affected_modules": { "type": "array", "items": { "type": "string" } },
-        "affected_tables": { "type": "array", "items": { "type": "string" } }
+        "scoped_modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scoped_tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "breaking_changes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "unresolved_changes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "affected_modules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "affected_tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     }
   }

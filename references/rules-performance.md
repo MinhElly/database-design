@@ -2,7 +2,7 @@
 
 This reference guides **Step 2 (Design)** for physical database design recommendations.
 
-**Core Principle:** BA input is not expected to specify physical tuning. The designer selects appropriate types/bounds, keys, indexes and whether partitioning is warranted. Use supplied facts and reasonable, explicit assumptions about access paths; document rationale and `status: "proposed"` rather than emitting `chưa cấp`. Do not present estimated volumes, retention or business rules as source facts. Reserve `pending_confirmation` for a material ambiguity that the available context cannot resolve.
+**Core Principle:** BA input is not expected to specify physical tuning. Types/bounds, nullable and UI filter flags come from input; corrections need confirmation. The designer analyzes keys, constraints, indexes and whether partitioning is warranted. Use supplied facts and reasonable, explicit assumptions about access paths; document rationale and `status: "proposed"` rather than emitting `chưa cấp`. Do not present estimated volumes, retention or business rules as source facts. Reserve `pending_confirmation` for a material ambiguity that the available context cannot resolve.
 
 **Responsibility split:**
 - **AI Agent:** Evaluates DBMS capabilities, workload patterns, index selectivity, composite ordering, partitioning rationale, and project naming standards.
@@ -14,7 +14,7 @@ This reference guides **Step 2 (Design)** for physical database design recommend
 
 Before finalizing physical design, inspect `ir.target_dbms`, `ir.target_dbms_version`, `ir.workload_context`, and `table.workload`:
 
-- **Target DBMS & Version:** Prefer an existing project target. If none is supplied, select a suitable target for this design and explicitly record `design_context.target_dbms_status: "proposed"` and the reason. The choice must be visible in the delivery explanation; do not silently equate it with an approved deployment. Ask when established deployment constraints conflict or could change the design materially.
+- **Target DBMS & Version:** No default is selected. Retain null/unknown and ask when DBMS-specific physical design must be settled. Do not invent a target to pass QA.
 - **Workload & Volume:** Consider access pattern (OLTP vs OLAP vs mixed), read/write ratio, key filter/join/sort queries, estimated row count, growth rate, and retention/archival policy.
 - **Internal Standards:** Respect `workload_context.naming_convention` and project-specific standards over generic defaults.
 
@@ -30,12 +30,12 @@ Before finalizing physical design, inspect `ir.target_dbms`, `ir.target_dbms_ver
 
 ### Resolving technical omissions
 
-- For each attribute, consider domain, valid values, Unicode, expected maximum and lifecycle. Select VARCHAR/CHAR bounds and DECIMAL precision/scale; explain the choice in column `design_rationale`. Avoid one arbitrary length for every string. Preserve a supplied bound unless a justified correction is explicitly proposed.
+- For each attribute, consider domain, valid values, Unicode, expected maximum and lifecycle. Preserve supplied bounds; for unbounded BA types (`VARCHAR`, `DECIMAL`), propose missing bounds/precision/scale with `status: "proposed"` and rationale (QA warning `QA-INPUT-BOUND-PROPOSED`, disclosed in chat for Dev/SA review). Avoid one arbitrary length for every string. A correction to an explicitly supplied BA type or bound must be proposed and confirmed, not applied silently.
 - Native UUID, integers, BOOLEAN, DATE/TIMESTAMP and TEXT do not require a fabricated SQL length. The Word and ERD projections use the same final type.
 - Design PKs from stable identifiers/candidate keys and FKs from ownership and explicit/semantic relationships; names alone are insufficient. Align FK types with target keys. Avoid redundant UNIQUE/index entries already covered by the PK.
 - Infer index candidates from the BA's searches, filters, lists, joins and ordering. `Filterable=x` is a useful access clue, not an instruction to index every field. State assumed query patterns, consider composite prefixes and write cost, and include only justified candidates.
-- Evaluate partitioning rather than demanding a BA partition specification. Prefer no partition when scale, pruning and lifecycle evidence do not justify it; record the decision/rationale in QA. Propose partitioning only with clearly labelled workload/retention assumptions and DBMS constraint compatibility. Never invent measured row counts or retention commitments.
-- Keep physical `nullable` separate from `input_required`. PK implementation is NOT NULL; the Word Nullable column still shows N only for explicit BA required/NOT NULL evidence.
+- Evaluate partitioning rather than demanding a BA partition specification. Prefer no partition when scale, pruning and lifecycle evidence do not justify it; record partition null and partition_rationale in IR/QA. Propose partitioning only with clearly labelled workload/retention assumptions and DBMS constraint compatibility. Never invent measured row counts or retention commitments.
+- Keep physical `nullable` separate from `input_required`. If PK implementation requires changing nullable, ask for an adjustment first; the Word Nullable column still shows N only for explicit BA required/NOT NULL evidence.
 
 ---
 

@@ -26,6 +26,8 @@ if __package__ in {None, ""}:
         sys.path.insert(0, _skill_root)
 
 from scripts.ir_utils import (  # noqa: E402
+    DEFAULT_SCHEMA_PATH,
+    compute_erd_fingerprint,
     extract_table_foreign_keys,
     extract_table_pk_columns,
     format_table_ref,
@@ -34,7 +36,6 @@ from scripts.ir_utils import (  # noqa: E402
     resolve_workspace_path,
     sql_data_type,
     table_key,
-    validate_ir_schema,
 )
 
 Stage = Literal["design", "delivery"]
@@ -141,6 +142,27 @@ class QAReport:
         }
 
 
+def _parse_raw_sql_type(raw_type: str) -> tuple[str | None, tuple[str, ...]]:
+    """Split a SQL type string into normalized raw base name and parameter tuple."""
+    cleaned = " ".join(raw_type.strip().lower().split())
+    match = _TYPE_RE.match(cleaned)
+    if not match:
+        return None, ()
+    base_raw = " ".join(match.group(1).split())
+    params_raw = match.group(2)
+    if params_raw is None or not params_raw.strip():
+        return base_raw, ()
+    params = tuple(p.strip() for p in params_raw.split(",") if p.strip())
+    return base_raw, params
+
+
+def _is_adding_missing_bounds(input_type: str, designed_type: str) -> bool:
+    """Return True when designed_type only supplies missing parameters on the same BA base type."""
+    in_base, in_params = _parse_raw_sql_type(input_type)
+    out_base, out_params = _parse_raw_sql_type(designed_type)
+    return bool(in_base and in_base == out_base and not in_params and out_params)
+
+
 def _normalize_sql_type(raw_type: str) -> tuple[str | None, tuple[str, ...]]:
     """Parse and normalize a SQL data type into (canonical_base, params).
 
@@ -182,6 +204,9 @@ def _check_type_compatibility(
             f"Cannot deterministically verify type compatibility between "
             f"'{source_type}' and '{target_type}'.",
         )
+
+    if bool(re.search(r"\bunsigned\b", src_norm)) != bool(re.search(r"\bunsigned\b", tgt_norm)):
+        return "error", f"FK signedness differs: '{source_type}' vs '{target_type}'."
 
     if src_base != tgt_base:
         return (
@@ -309,7 +334,7 @@ def _validate_table_structure(
         for pk_col in effective_pk:
             col_obj = columns_by_name.get(pk_col)
             if col_obj is not None and col_obj.get("nullable") is True:
-                report.add_warning(
+                report.add_error(
                     "QA-PK-NULLABLE",
                     f"{tkey}.{pk_col}",
                     f"Primary key column '{pk_col}' is explicitly marked nullable=true.",
@@ -518,16 +543,24 @@ def _validate_foreign_keys(
         ref_tkey = format_table_ref(fk_ref.get("schema"), fk_ref["table"])
         ref_col = fk_ref["column"]
 
-        if cname in covered_by_table_fk:
-            expected_pairs = covered_by_table_fk[cname]
-            if (ref_tkey, ref_col) not in expected_pairs:
-                report.add_error(
-                    "QA-FK-CONSISTENCY",
-                    col_target,
-                    f"Column-level fk_ref '{ref_tkey}.{ref_col}' contradicts "
-                    f"table-level foreign_keys {expected_pairs}.",
-                )
-            # Already validated via table-level FK entry when consistent.
+        single_fks = [fk for fk in table_fks if fk.get("columns") == [cname]]
+        if single_fks and not any(
+            format_table_ref(fk.get("ref_schema"), fk["ref_table"]) == ref_tkey
+            and fk.get("ref_columns") == [ref_col]
+            for fk in single_fks
+        ):
+            report.add_error(
+                "QA-FK-CONSISTENCY",
+                col_target,
+                "Column shortcut conflicts with table-level single-column FK; "
+                "express distinct relationships at table level.",
+            )
+        if any(
+            fk.get("columns") == [cname]
+            and format_table_ref(fk.get("ref_schema"), fk["ref_table"]) == ref_tkey
+            and fk.get("ref_columns") == [ref_col]
+            for fk in table_fks
+        ):
             continue
 
         _validate_fk_reference(
@@ -589,9 +622,7 @@ def _validate_fk_reference(
         tgt_type = sql_data_type(ref_table_cols[ref_col])
         status, msg = _check_type_compatibility(src_type, tgt_type)
         if status == "error":
-            report.add_error(
-                "QA-FK-TYPE", fk_target, f"({src_col} -> {ref_tkey}.{ref_col}) {msg}"
-            )
+            report.add_error("QA-FK-TYPE", fk_target, f"({src_col} -> {ref_tkey}.{ref_col}) {msg}")
         elif status == "warning":
             report.add_warning(
                 "QA-FK-TYPE", fk_target, f"({src_col} -> {ref_tkey}.{ref_col}) {msg}"
@@ -616,13 +647,60 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
         ]
     )
 
-    try:
-        validate_ir_schema(ir)
-    except (jsonschema.ValidationError, jsonschema.SchemaError) as exc:
-        report.add_error("QA-SCHEMA", "ir", f"IR schema validation failed: {exc.message}")
+    schema = load_json(DEFAULT_SCHEMA_PATH)
+    validator = jsonschema.Draft202012Validator(schema)
+    schema_errors = list(validator.iter_errors(ir))
+    if schema_errors:
+        for exc in schema_errors:
+            report.add_error("QA-SCHEMA", exc.json_path, exc.message)
         return report
 
     report.checked_artifacts.append("ir_structure")
+
+    for table in ir.get("tables", []):
+        for column in table.get("columns", []):
+            target = f"{table_key(table)}.{column['name']}"
+            approval = column.get("input_adjustment_approval") or {}
+            has_approval = bool(approval.get("approved_by") or approval.get("approval_reference"))
+
+            nullable_changed = isinstance(column.get("input_nullable"), bool) and column[
+                "input_nullable"
+            ] != column.get("nullable")
+
+            input_type = column.get("input_data_type")
+            designed_type = sql_data_type(column)
+            type_changed = False
+            if isinstance(input_type, str):
+                in_parsed = _parse_raw_sql_type(input_type)
+                out_parsed = _parse_raw_sql_type(designed_type)
+                if in_parsed[0] is not None and out_parsed[0] is not None:
+                    type_changed = in_parsed != out_parsed
+                else:
+                    type_changed = input_type.strip().lower() != designed_type.strip().lower()
+
+            if nullable_changed and not has_approval:
+                report.add_error(
+                    "QA-INPUT-ADJUSTMENT",
+                    target,
+                    "Changing input nullable requires user confirmation.",
+                )
+            if type_changed and not has_approval:
+                if _is_adding_missing_bounds(input_type, designed_type) and column.get(
+                    "status"
+                ) in {"proposed", "pending_confirmation"}:
+                    report.add_warning(
+                        "QA-INPUT-BOUND-PROPOSED",
+                        target,
+                        f"Proposed missing bounds '{designed_type}' for unbounded input type "
+                        f"'{input_type}'; disclose for Dev/SA review.",
+                    )
+                else:
+                    report.add_error(
+                        "QA-INPUT-ADJUSTMENT",
+                        target,
+                        "Changing input type/bounds requires user confirmation "
+                        "(unconfirmed missing bounds must use status='proposed').",
+                    )
 
     # Surface unknown DBMS explicitly as a warning rather than assuming a default.
     target_dbms = ir.get("target_dbms")
@@ -676,18 +754,21 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
     if stage == "delivery" and erd_diagrams:
         if len(erd_diagrams) != 1:
             report.add_error(
-                "QA-ERD-COUNT", "ir.erd_diagrams",
+                "QA-ERD-COUNT",
+                "ir.erd_diagrams",
                 "Delivery requires exactly one complete overall ERD.",
             )
         for erd in erd_diagrams:
             if erd.get("level") != 1 or erd.get("diagram_type") != "db-schema":
                 report.add_error(
-                    "QA-ERD-OVERVIEW", f"erd.{erd.get('id')}",
+                    "QA-ERD-OVERVIEW",
+                    f"erd.{erd.get('id')}",
                     "The overall ERD must use level 1 and diagram_type 'db-schema'.",
                 )
             if erd.get("stub_tables"):
                 report.add_error(
-                    "QA-ERD-STUB-NOT-ALLOWED", f"erd.{erd.get('id')}",
+                    "QA-ERD-STUB-NOT-ALLOWED",
+                    f"erd.{erd.get('id')}",
                     "All tables must be full definitions in the overall ERD; no stubs.",
                 )
     if erd_diagrams:
@@ -797,6 +878,10 @@ def evaluate_erd_artifacts(
     ]
 
     erds = ir.get("erd_diagrams") or []
+    workspace_root = workspace_root or Path.cwd()
+    if expected_fingerprints is None:
+        expected_fingerprints = {str(d.get("id")): compute_erd_fingerprint(ir, d) for d in erds}
+    report.checked_artifacts.append("erd_content_fingerprints")
     if not erds:
         report.add_error(
             "QA-ERD-MISSING",
@@ -883,11 +968,13 @@ def evaluate_erd_artifacts(
 
         try:
             with Image.open(img_path) as img:
+                if img.width * img.height > 64_000_000:
+                    raise ValueError("ERD PNG exceeds the 64 million pixel export budget")
                 img.verify()
             with Image.open(img_path) as img:
                 fmt = img.format
                 width, height = img.size
-        except (OSError, UnidentifiedImageError, ValueError) as exc:
+        except (OSError, UnidentifiedImageError, ValueError, Image.DecompressionBombError) as exc:
             report.add_error(
                 "QA-ERD-PNG-CORRUPT",
                 target,
@@ -954,10 +1041,16 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    ir = load_json(args.ir)
+    try:
+        ir = load_json(args.ir)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"error": "QA-INPUT", "message": str(exc)}, ensure_ascii=False))
+        sys.exit(1)
     report = evaluate_qa(ir, stage=args.stage)
-    if args.check_erd_artifacts:
-        art_report = evaluate_erd_artifacts(ir, workspace_root=args.workspace_root)
+    if args.check_erd_artifacts and report.passed:
+        art_report = evaluate_erd_artifacts(
+            ir, workspace_root=args.workspace_root or args.ir.resolve().parent
+        )
         report.checked_artifacts.extend(art_report.checked_artifacts)
         for item in art_report.not_checked:
             if item not in report.not_checked:

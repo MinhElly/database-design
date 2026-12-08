@@ -18,13 +18,26 @@ from pathlib import Path
 
 SOURCE_ROOT = Path(__file__).resolve().parent
 SKILL_FILES = (
-    "SKILL.md", "README.md", "requirements.txt",
-    "assets/README.md", "assets/ir.schema.json", "assets/brand-profile.example.json",
-    "references/input-schema.md", "references/rules-3nf.md",
-    "references/rules-performance.md", "references/rules-erd-partition.md",
-    "references/doc-structure.md", "references/update-mode.md",
-    "scripts/__init__.py", "scripts/ir_utils.py", "scripts/parse_input.py",
-    "scripts/qa_check.py", "scripts/diff_ir.py", "scripts/build_docx.py",
+    "SKILL.md",
+    "README.md",
+    "requirements.txt",
+    "install_skill.py",
+    "assets/README.md",
+    "assets/ir.schema.json",
+    "assets/brand-profile.example.json",
+    "references/input-schema.md",
+    "references/rules-3nf.md",
+    "references/rules-performance.md",
+    "references/rules-erd-partition.md",
+    "references/doc-structure.md",
+    "references/update-mode.md",
+    "references/output-contract.md",
+    "scripts/__init__.py",
+    "scripts/ir_utils.py",
+    "scripts/parse_input.py",
+    "scripts/qa_check.py",
+    "scripts/diff_ir.py",
+    "scripts/build_docx.py",
 )
 
 
@@ -32,7 +45,7 @@ def _is_link(path: Path) -> bool:
     try:
         return path.is_symlink() or bool(
             getattr(path.lstat(), "st_file_attributes", 0)
-            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
         )
     except FileNotFoundError:
         return False
@@ -60,7 +73,7 @@ def _sha(path: Path) -> str:
 def _check_contents(shared: Path) -> None:
     pending = [shared]
     directories = {str(Path(p).parent).replace("\\", "/") for p in SKILL_FILES}
-    directories.add("scripts/__pycache__")
+    directories.update({"__pycache__", "scripts/__pycache__"})
     while pending:
         for path in pending.pop().iterdir():
             relative = path.relative_to(shared).as_posix()
@@ -92,11 +105,35 @@ def _link_directory(link: Path, target: Path) -> None:
         env["DATABASE_DESIGN_LINK"] = str(link)
         env["DATABASE_DESIGN_TARGET"] = str(target)
         subprocess.run(
-            [powershell, "-NoProfile", "-NonInteractive", "-Command",
-             "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
-             "-Path $env:DATABASE_DESIGN_LINK -Value $env:DATABASE_DESIGN_TARGET | Out-Null"],
-            env=env, check=True, capture_output=True,
+            [
+                powershell,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
+                "-Path $env:DATABASE_DESIGN_LINK -Value $env:DATABASE_DESIGN_TARGET | Out-Null",
+            ],
+            env=env,
+            check=True,
+            capture_output=True,
         )
+
+
+def _owned_snapshot(path: Path, hashes: dict) -> None:
+    if not path.is_dir() or _is_link(path):
+        raise ValueError(f"Managed copy missing or linked: {path}")
+    _check_contents(path)
+    for relative, digest in hashes.items():
+        _regular_file(path / relative, path)
+        if _sha(path / relative) != digest:
+            raise ValueError(f"Installed file was edited; preserving it: {path / relative}")
+
+
+def _copy_snapshot(source: Path, target: Path) -> None:
+    for relative in SKILL_FILES:
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, destination)
 
 
 def install(
@@ -105,12 +142,16 @@ def install(
     source_root: Path = SOURCE_ROOT,
     check: bool = False,
     refresh: bool = False,
+    scope: str = "project",
+    user_root: Path | None = None,
+    copy_claude: bool = False,
+    uninstall: bool = False,
 ) -> dict:
-    """Install/check shared files; refuse to overwrite unowned or edited installs."""
-    project = project_root.resolve()
+    """Manage owned snapshots only; copy fallback needs no link privileges."""
+    project = (user_root or Path.home()).resolve() if scope == "user" else project_root.resolve()
     source = source_root.resolve()
     if not project.is_dir():
-        raise ValueError("Project root must be an existing directory")
+        raise ValueError("Installation root must be an existing directory")
     shared = project / ".agents/skills/database-design"
     claude = project / ".claude/skills/database-design"
     marker = shared.parent / ".database-design-install.json"
@@ -123,53 +164,84 @@ def install(
                 raise ValueError(f"Linked discovery parent is not supported: {parent}")
     if _is_link(shared) or _is_link(marker):
         raise ValueError("Shared directory and installation marker must not be links")
-    if os.path.lexists(claude) and (not _is_link(claude) or claude.resolve() != shared):
-        raise ValueError(f"Refusing to replace an existing Claude Skill: {claude}")
-
+    previous = None
+    exists = shared.exists() or marker.exists()
+    if exists:
+        if not marker.is_file() or not shared.is_dir():
+            raise ValueError("Existing installation is not owned by this installer")
+        previous = json.loads(marker.read_text(encoding="utf-8-sig"))
+        previous_files = set(previous.get("files", {}))
+        legacy_files = set(SKILL_FILES) - {"install_skill.py", "references/output-contract.md"}
+        if previous.get("format") != 1 or previous_files not in (set(SKILL_FILES), legacy_files):
+            raise ValueError("Unrecognized installation marker")
+        _owned_snapshot(shared, previous["files"])
+    elif check or uninstall:
+        raise ValueError("Skill is not installed in this scope")
+    if os.path.lexists(claude):
+        if _is_link(claude):
+            if claude.resolve() != shared:
+                raise ValueError(f"Refusing to replace a foreign Claude link: {claude}")
+        elif previous and previous.get("claude_mode") == "copy":
+            _owned_snapshot(claude, previous["files"])
+        else:
+            raise ValueError(f"Refusing to replace an existing Claude Skill: {claude}")
+    elif check:
+        raise ValueError("Claude discovery link/copy is missing")
+    if uninstall:
+        # Every path was resolved, checked for ownership/local edits, and confined above.
+        if os.path.lexists(claude):
+            if claude.is_symlink():
+                claude.unlink()
+            elif _is_link(claude):
+                claude.rmdir()  # Remove only the junction, never its target.
+            else:
+                _inside(claude, project)
+                shutil.rmtree(claude)
+        _inside(shared, project)
+        shutil.rmtree(shared)
+        marker.unlink()
+        return {"status": "uninstalled", "scope": scope}
     hashes = {}
     for relative in SKILL_FILES:
         _regular_file(source / relative, source)
         hashes[relative] = _sha(source / relative)
-    exists = shared.exists() or marker.exists()
-    if exists:
-        if not shared.is_dir() or not marker.is_file():
-            raise ValueError("Existing installation is not owned by this installer")
-        _check_contents(shared)
-        previous = json.loads(marker.read_text(encoding="utf-8"))
-        if previous.get("format") != 1 or set(previous.get("files", {})) != set(SKILL_FILES):
-            raise ValueError("Unrecognized installation marker")
-        for relative, digest in previous["files"].items():
-            installed = shared / relative
-            _regular_file(installed, shared)
-            if _sha(installed) != digest:
-                raise ValueError(f"Installed file was edited; preserving it: {installed}")
-        if previous["files"] != hashes and (check or not refresh):
-            raise ValueError("Source changed; use --refresh to update the managed snapshot")
-    elif check:
-        raise ValueError("Skill is not installed in this project")
-
-    if check:
-        if not _is_link(claude) or not (claude / "SKILL.md").is_file():
-            raise ValueError("Claude discovery link is missing or broken")
-    else:
-        if not exists or previous["files"] != hashes:
-            for relative in SKILL_FILES:
-                target = shared / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source / relative, target)
-            marker.write_text(
-                json.dumps({"format": 1, "files": hashes}, indent=2) + "\n", encoding="utf-8",
-            )
+    if previous and previous["files"] != hashes and (check or not refresh):
+        raise ValueError("Source changed; use --refresh to update the managed snapshot")
+    claude_mode = (previous or {}).get("claude_mode", "link")
+    link_warning = None
+    if not check:
+        if not previous or previous["files"] != hashes:
+            _copy_snapshot(source, shared)
         claude.parent.mkdir(parents=True, exist_ok=True)
         if not os.path.lexists(claude):
-            _link_directory(claude, shared)
-        if claude.resolve() != shared or not (claude / "SKILL.md").is_file():
-            raise ValueError("Claude discovery link does not resolve to the shared Skill")
+            if copy_claude:
+                claude_mode = "copy"
+            else:
+                try:
+                    _link_directory(claude, shared)
+                    claude_mode = "link"
+                except (OSError, subprocess.CalledProcessError) as exc:
+                    detail = getattr(exc, "stderr", None)
+                    if isinstance(detail, bytes):
+                        detail = detail.decode("utf-8", errors="replace")
+                    link_warning = str(detail or exc).strip()
+                    claude_mode = "copy"
+            if claude_mode == "copy":
+                _copy_snapshot(shared, claude)
+        elif claude_mode == "copy" and previous and previous["files"] != hashes:
+            _copy_snapshot(shared, claude)
+        marker.write_text(
+            json.dumps({"format": 1, "files": hashes, "claude_mode": claude_mode}, indent=2) + "\n",
+            encoding="utf-8",
+        )
     return {
         "status": "verified" if check else "installed",
+        "scope": scope,
         "file_count": len(SKILL_FILES),
         "shared_skill": str(shared),
         "claude_skill": str(claude),
+        "claude_mode": claude_mode,
+        "link_fallback_reason": link_warning,
         "platforms": ["codex", "claude", "gemini"],
     }
 
@@ -180,9 +252,21 @@ def main() -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Verify without modifying files")
     modes.add_argument("--refresh", action="store_true", help="Refresh unedited managed files")
+    parser.add_argument("--scope", choices=["project", "user"], default="project")
+    parser.add_argument("--copy-claude", "--copy", action="store_true", dest="copy_claude")
+    modes.add_argument(
+        "--uninstall", action="store_true", help="Remove unedited owned installation"
+    )
     args = parser.parse_args()
     try:
-        result = install(args.project_root, check=args.check, refresh=args.refresh)
+        result = install(
+            args.project_root,
+            check=args.check,
+            refresh=args.refresh,
+            scope=args.scope,
+            copy_claude=args.copy_claude,
+            uninstall=args.uninstall,
+        )
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"Installation failed: {exc}", file=sys.stderr)
         return 1

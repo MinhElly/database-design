@@ -14,9 +14,10 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
-import shutil
 import sys
+import tempfile
 import zipfile
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -29,6 +30,8 @@ from docx.oxml.ns import qn
 from docx.shared import Inches
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
+from lxml import etree
 
 if __package__ in {None, ""}:
     _skill_root = str(Path(__file__).resolve().parent.parent)
@@ -36,6 +39,7 @@ if __package__ in {None, ""}:
         sys.path.insert(0, _skill_root)
 
 from scripts.ir_utils import (  # noqa: E402
+    compute_content_hash,
     compute_file_sha256,
     extract_table_foreign_keys,
     extract_table_pk_columns,
@@ -46,7 +50,7 @@ from scripts.ir_utils import (  # noqa: E402
     save_json,
     table_key,
 )
-from scripts.qa_check import QAIssue, evaluate_qa  # noqa: E402
+from scripts.qa_check import QAIssue, evaluate_erd_artifacts, evaluate_qa  # noqa: E402
 
 TEMPLATE_INSPECTION_VERSION = "1.0.0"
 MAPPING_VERSION = "1.0.0"
@@ -312,7 +316,17 @@ def inspect_template(template_path: str | Path) -> dict[str, Any]:
             style_name = para.style.name if para.style else None
             if style_name:
                 styles_used.add(style_name)
-            text = para.text
+            text = "".join(
+                (n.text or "")
+                if n.tag == qn("w:t")
+                else "\t"
+                if n.tag == qn("w:tab")
+                else "\n"
+                if n.get(qn("w:type")) != "page"
+                else ""
+                for n in child.iter()
+                if n.tag in {qn("w:t"), qn("w:tab"), qn("w:br")}
+            )
             ref = f"p:{p_idx}"
             body_index_to_ref[body_idx] = ref
             elements_out.append(
@@ -382,6 +396,55 @@ def inspect_template(template_path: str | Path) -> dict[str, Any]:
                     }
                 )
 
+    # Normal Word bookmarks are descendants of paragraphs, not body siblings.
+    bookmark_starts = {}
+    existing_names = {b["name"] for b in bookmarks_out}
+    for body_idx, child in enumerate(body):
+        for node in child.iter():
+            if node.tag == qn("w:bookmarkStart"):
+                bookmark_starts[node.get(qn("w:id"))] = (node.get(qn("w:name")), body_idx)
+            elif node.tag == qn("w:bookmarkEnd"):
+                start = bookmark_starts.pop(node.get(qn("w:id")), None)
+                if start and start[0] not in existing_names:
+                    bookmarks_out.append(
+                        {
+                            "name": start[0],
+                            "start_body_index": start[1],
+                            "end_body_index": body_idx,
+                            "element_refs": [
+                                body_index_to_ref[i]
+                                for i in range(start[1], body_idx + 1)
+                                if i in body_index_to_ref
+                            ],
+                        }
+                    )
+
+    stories = []
+    for index, section in enumerate(doc.sections):
+        for kind in ("header", "footer"):
+            for variant, prefix in (
+                ("default", ""),
+                ("first", "first_page_"),
+                ("even", "even_page_"),
+            ):
+                story = getattr(section, prefix + kind)
+                ref = f"{kind}:{index}:{variant}:"
+                stories.append(
+                    {
+                        "ref": ref,
+                        "linked_to_previous": story.is_linked_to_previous,
+                        "paragraphs": [
+                            {"ref": ref + f"p:{i}", "text": p.text}
+                            for i, p in enumerate(story.paragraphs)
+                        ],
+                        "tables": [
+                            _inspect_table(t, table_index=i, body_index=-1)
+                            | {"ref": ref + f"tbl:{i}"}
+                            for i, t in enumerate(story.tables)
+                        ],
+                    }
+                )
+
     return {
         "template_inspection_version": TEMPLATE_INSPECTION_VERSION,
         "source": {
@@ -403,6 +466,7 @@ def inspect_template(template_path: str | Path) -> dict[str, Any]:
         },
         "unsupported_features": unsupported_features,
         "sections": sections_out,
+        "stories": stories,
         "styles_used": sorted(styles_used),
         "visual_style": _inspect_visual_style(doc),
         "bookmarks": bookmarks_out,
@@ -421,6 +485,19 @@ def _inspect_visual_style(doc: Any) -> dict[str, Any]:
     colors: Counter[str] = Counter()
     fills: Counter[str] = Counter()
     fonts: Counter[str] = Counter()
+    theme_colors = {}
+    from lxml import etree
+
+    for part in doc.part.related_parts.values():
+        if part.content_type.endswith("theme+xml"):
+            theme = etree.fromstring(part.blob)
+            for scheme in theme.iter(qn("a:clrScheme")):
+                for role in scheme:
+                    color = next(iter(role), None)
+                    if color is not None:
+                        value = color.get("lastClr") or color.get("val", "")
+                        if re.fullmatch(r"[0-9a-fA-F]{6}", value):
+                            theme_colors[role.tag.split("}")[-1]] = "#" + value.upper()
     for root in (doc.element, doc.styles.element):
         for node in root.iter():
             if node.tag == qn("w:color"):
@@ -435,9 +512,14 @@ def _inspect_visual_style(doc: Any) -> dict[str, Any]:
                 value = node.get(qn("w:ascii")) or node.get(qn("w:hAnsi"))
                 if value:
                     fonts[value] += 1
-    return {"text_colors": dict(colors.most_common()), "fills": dict(fills.most_common()),
-            "fonts": dict(fonts.most_common()), "palette_source": "template",
-            "notes": "Resolve theme/image colors and choose contrasting roles from this template."}
+    return {
+        "text_colors": dict(colors.most_common()),
+        "fills": dict(fills.most_common()),
+        "theme_colors": theme_colors,
+        "fonts": dict(fonts.most_common()),
+        "palette_source": "template",
+        "notes": "Resolve theme/image colors and choose contrasting roles from this template.",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -461,35 +543,13 @@ def _format_pk_summary(table: dict[str, Any]) -> str:
 
 
 def _format_fk_summary(table: dict[str, Any]) -> str:
-    parts: list[str] = []
-    table_fks = (table.get("constraints") or {}).get("foreign_keys") or []
-    covered_cols: set[str] = set()
-    for fk in table_fks:
-        ref_tbl = (
-            f"{fk['ref_schema']}.{fk['ref_table']}"
-            if fk.get("ref_schema")
-            else fk["ref_table"]
+    return "; ".join(
+        dict.fromkeys(
+            f"{src} -> {fk['ref_table']}.{ref}"
+            for fk in extract_table_foreign_keys(table)
+            for src, ref in zip(fk["columns"], fk["ref_columns"], strict=True)
         )
-        parts.extend(
-            f"{src} -> {ref_tbl}.{ref}"
-            for src, ref in zip(fk.get("columns") or [], fk.get("ref_columns") or [],
-                                strict=True)
-        )
-        covered_cols.update(fk.get("columns") or [])
-
-    for col in table.get("columns", []):
-        if col["name"] in covered_cols:
-            continue
-        fk_ref = col.get("fk_ref")
-        if fk_ref:
-            ref_tbl = (
-                f"{fk_ref['schema']}.{fk_ref['table']}"
-                if fk_ref.get("schema")
-                else fk_ref["table"]
-            )
-            parts.append(f"{col['name']} -> {ref_tbl}.{fk_ref['column']}")
-
-    return "; ".join(parts)
+    )
 
 
 def _format_unique_summary(table: dict[str, Any]) -> str:
@@ -518,15 +578,15 @@ def _format_partition_summary(table: dict[str, Any]) -> str:
         return ""
     bits: list[str] = []
     if part.get("strategy"):
-        bits.append(f"Strategy: {part['strategy']}")
+        bits.append(f"Chiến lược: {part['strategy']}")
     if part.get("key_columns"):
-        bits.append(f"Keys: {', '.join(part['key_columns'])}")
+        bits.append(f"Cột phân vùng: {', '.join(part['key_columns'])}")
     if part.get("granularity"):
-        bits.append(f"Granularity: {part['granularity']}")
+        bits.append(f"Chu kỳ: {part['granularity']}")
     if part.get("retention"):
-        bits.append(f"Retention: {part['retention']}")
+        bits.append(f"Lưu trữ: {part['retention']}")
     if part.get("reason"):
-        bits.append(f"Rationale: {part['reason']}")
+        bits.append(f"Lý do: {part['reason']}")
     return "; ".join(bits)
 
 
@@ -558,7 +618,7 @@ def _format_triggers_summary(table: dict[str, Any]) -> str:
     for trig in table.get("triggers") or []:
         if trig.get("status") != "confirmed" or trig.get("needs_confirmation"):
             continue
-        name = trig.get("name") or "chưa cấp"
+        name = trig.get("name") or "Trigger"
         fallback = f"{trig.get('timing', '')} {trig.get('event', '')}".strip()
         desc = trig.get("description") or fallback
         if desc:
@@ -611,15 +671,15 @@ def _resolve_derived(
             flags.append("FK")
         return ", ".join(flags)
     if key == "column_description_with_notes":
-        desc = item.get("description") or "chưa cấp"
+        desc = item.get("description") or ""
         notes: list[str] = []
         if item.get("manual_notes"):
             notes.append(str(item["manual_notes"]))
         if item.get("status") == "inferred":
-            notes.append("[inferred - pending confirmation]")
+            notes.append("[suy luận - chờ xác nhận]")
         col_ex = item.get("denormalization_exception")
         if isinstance(col_ex, dict) and col_ex.get("reason"):
-            notes.append(f"[Denormalization exception: {col_ex['reason']}]")
+            notes.append(f"[Ngoại lệ phi chuẩn hóa: {col_ex['reason']}]")
         if notes:
             return f"{desc} {' '.join(notes)}".strip()
         return desc
@@ -637,8 +697,9 @@ def _resolve_derived(
             ("FK", _format_fk_summary(item)),
         ]
         lines = [f"{lbl}: {val}" for lbl, val in sections if val]
-        lines.extend(value for value in (_format_unique_summary(item), _format_check_summary(item))
-                     if value)
+        lines.extend(
+            value for value in (_format_unique_summary(item), _format_check_summary(item)) if value
+        )
         return "\n".join(lines)
     if key == "index_columns_summary":
         return ", ".join(item.get("columns") or [])
@@ -722,102 +783,77 @@ XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
 def _set_t_element_text(t_el: Any, text: str) -> None:
-    t_el.text = text
-    if text.startswith(" ") or text.endswith(" "):
-        t_el.set(XML_SPACE, "preserve")
-
-
-def _replace_in_run_preserving_children(run: Any, token: str, replacement: str) -> bool:
-    """Replace `token` inside `<w:t>` nodes of `run` without touching `<w:br/>`/`<w:tab/>`."""
-    t_elements = list(run._r.findall(qn("w:t")))
-    if not t_elements:
-        return False
-
-    replaced = False
-    for t_el in t_elements:
-        cur = t_el.text or ""
-        if token in cur:
-            _set_t_element_text(t_el, cur.replace(token, replacement))
-            replaced = True
-    if replaced:
-        return True
-
-    # Token split across multiple <w:t> inside the same <w:r>
-    combined = "".join(el.text or "" for el in t_elements)
-    if token not in combined:
-        return False
-    _set_t_element_text(t_elements[0], combined.replace(token, replacement))
-    for extra_t in t_elements[1:]:
-        extra_t.text = ""
-    return True
+    parts = re.split(r"(\n|\t)", text.replace("\r\n", "\n").replace("\r", "\n"))
+    t_el.text = parts[0]
+    t_el.set(XML_SPACE, "preserve")
+    anchor = t_el
+    for part in parts[1:]:
+        child = OxmlElement("w:br" if part == "\n" else "w:tab" if part == "\t" else "w:t")
+        if child.tag == qn("w:t"):
+            child.text = part
+            child.set(XML_SPACE, "preserve")
+        anchor.addnext(child)
+        anchor = child
 
 
 def _set_run_text_preserving_children(run: Any, new_text: str) -> None:
-    """Update `<w:t>` text inside `run` while preserving `<w:rPr>`, `<w:br/>`, `<w:tab/>`."""
-    t_elements = list(run._r.findall(qn("w:t")))
-    if not t_elements:
-        t_el = OxmlElement("w:t")
-        _set_t_element_text(t_el, new_text)
-        run._r.append(t_el)
-        return
-    _set_t_element_text(t_elements[0], new_text)
-    for extra_t in t_elements[1:]:
-        extra_t.text = ""
+    """Replace textual content, retaining formatting, fields, drawings and page breaks."""
+    nodes = list(run._r)
+    textual = [
+        n
+        for n in nodes
+        if n.tag in {qn("w:t"), qn("w:tab")}
+        or (n.tag == qn("w:br") and n.get(qn("w:type")) != "page")
+    ]
+    index = nodes.index(textual[0]) if textual else len(nodes)
+    for node in textual:
+        run._r.remove(node)
+    t_el = OxmlElement("w:t")
+    run._r.insert(min(index, len(run._r)), t_el)
+    _set_t_element_text(t_el, new_text)
 
 
 def _replace_token_in_paragraph(para: Paragraph, token: str, replacement: str) -> bool:
-    """Replace `token` inside `para` while preserving run formatting, tabs, and page breaks."""
-    if token not in para.text:
-        return False
-
-    # Fast path: token lives entirely inside a single run (preserving <w:br/>, <w:tab/>, <w:rPr>).
-    replaced_any = False
-    for run in para.runs:
-        if _replace_in_run_preserving_children(run, token, replacement):
-            replaced_any = True
-    if replaced_any:
-        return True
-
-    # Cross-run path: coalesce across the minimal span of runs containing `token`.
-    while token in para.text:
-        runs = list(para.runs)
-        if not runs:
-            break
-        full_text = ""
-        spans: list[tuple[int, int, int]] = []
-        for idx, run in enumerate(runs):
-            start = len(full_text)
-            rtxt = "".join(el.text or "" for el in run._r.findall(qn("w:t")))
-            full_text += rtxt
-            spans.append((idx, start, len(full_text)))
-
-        pos = full_text.find(token)
-        if pos == -1:
-            break
-        end_pos = pos + len(token)
-
-        overlapping = [s for s in spans if s[2] > pos and s[1] < end_pos]
+    """Replace only original text-node spans, preserving runs and non-text OOXML."""
+    if not token:
+        raise DocxBuildError("Replacement token must not be empty.")
+    original = ""
+    spans = []
+    for node in para._p.iter():
+        if node.tag == qn("w:t"):
+            start = len(original)
+            original += node.text or ""
+            spans.append((node, start, len(original)))
+        elif node.tag in {qn("w:br"), qn("w:tab")}:
+            original += "\t" if node.tag == qn("w:tab") else "\n"
+    matches = list(re.finditer(re.escape(token), original))
+    for match in reversed(matches):
+        overlapping = [span for span in spans if span[2] > match.start() and span[1] < match.end()]
         if not overlapping:
-            break
-
-        first_idx, first_start, _ = overlapping[0]
-        last_idx, last_start, _ = overlapping[-1]
-        first_txt = "".join(el.text or "" for el in runs[first_idx]._r.findall(qn("w:t")))
-        last_txt = "".join(el.text or "" for el in runs[last_idx]._r.findall(qn("w:t")))
-        prefix = first_txt[: pos - first_start]
-        suffix = last_txt[end_pos - last_start :]
-
-        _set_run_text_preserving_children(runs[first_idx], f"{prefix}{replacement}{suffix}")
-        for idx in range(first_idx + 1, last_idx + 1):
-            _set_run_text_preserving_children(runs[idx], "")
-        replaced_any = True
-
-    return replaced_any
+            continue
+        first, first_start, _ = overlapping[0]
+        last, last_start, _ = overlapping[-1]
+        if first is last:
+            text = first.text or ""
+            _set_t_element_text(
+                first,
+                text[: match.start() - first_start]
+                + replacement
+                + text[match.end() - first_start :],
+            )
+        else:
+            prefix = (first.text or "")[: match.start() - first_start]
+            suffix = (last.text or "")[match.end() - last_start :]
+            _set_t_element_text(first, prefix + replacement)
+            _set_t_element_text(last, suffix)
+            for node, _, _ in overlapping[1:-1]:
+                node.text = ""
+    return bool(matches)
 
 
 def _set_paragraph_text_preserving_format(para: Paragraph, new_text: str) -> None:
     """Set paragraph text while keeping paragraph style, `<w:rPr>`, breaks, tabs & drawings."""
-    runs = list(para.runs)
+    runs = [Run(el, para) for el in para._p.iter(qn("w:r"))]
     if not runs:
         para.add_run(new_text)
         return
@@ -825,8 +861,7 @@ def _set_paragraph_text_preserving_format(para: Paragraph, new_text: str) -> Non
     text_runs: list[Any] = []
     for run in runs:
         has_drawing_or_field = (
-            run._r.find(qn("w:drawing")) is not None
-            or run._r.find(qn("w:fldChar")) is not None
+            run._r.find(qn("w:drawing")) is not None or run._r.find(qn("w:fldChar")) is not None
         )
         if not has_drawing_or_field:
             text_runs.append(run)
@@ -852,8 +887,7 @@ def _strip_paragraph_numbering(para: Paragraph) -> None:
         # do not push explicit row numbers outside narrow TT/STT cells.
         ind = ppr.find(qn("w:ind"))
         if ind is None:
-            ind = OxmlElement("w:ind")
-            ppr.append(ind)
+            ind = ppr.get_or_add_ind()
         ind.set(qn("w:left"), "0")
         ind.set(qn("w:firstLine"), "0")
         if qn("w:hanging") in ind.attrib:
@@ -868,6 +902,8 @@ def _set_cell_text_preserving_format(
     strip_auto_numbering: bool = False,
 ) -> None:
     """Populate a table cell while preserving existing paragraph/run/cell formatting."""
+    if cell._tc.getroottree().getroot().tag not in {qn("w:document"), qn("w:hdr"), qn("w:ftr")}:
+        raise DocxBuildError("Cell target was removed by an earlier mapping operation.")
     if not cell.paragraphs:
         cell.text = new_text
         return
@@ -901,6 +937,58 @@ def _enable_update_fields_on_open(doc: Document) -> None:
         settings.append(el)
 
 
+def _story(doc: Document, target: str) -> tuple[Any, str]:
+    match = re.fullmatch(r"(header|footer):(\d+):(default|first|even):(.+)", target)
+    if not match:
+        return doc, target
+    kind, index, variant, ref = match.groups()
+    prefix = {"default": "", "first": "first_page_", "even": "even_page_"}[variant]
+    return getattr(doc.sections[int(index)], prefix + kind), ref
+
+
+def _unique_ooxml_ids(doc: Document) -> None:
+    """Repair IDs after cloning across body and header/footer XML parts."""
+    roots = [doc.element]
+    roots.extend(
+        part.element
+        for part in doc.part.related_parts.values()
+        if hasattr(part, "element") and part is not doc.part
+    )
+    seen: dict[str, set[str]] = {}
+    for root in roots:
+        for node in root.iter():
+            attr = None
+            if node.tag == qn("wp:docPr"):
+                attr = "id"
+            elif node.tag == qn("w:id") and node.getparent().tag == qn("w:sdtPr"):
+                attr = qn("w:val")
+            if attr:
+                values = seen.setdefault(node.tag, set())
+                value = node.get(attr, "")
+                if not value or value in values:
+                    value = str(max((int(v) for v in values if v.isdigit()), default=0) + 1)
+                    node.set(attr, value)
+                values.add(value)
+            para_id = "{http://schemas.microsoft.com/office/word/2010/wordml}paraId"
+            if para_id in node.attrib:
+                values = seen.setdefault(para_id, set())
+                value = node.get(para_id)
+                if value in values:
+                    value = f"{max((int(v, 16) for v in values), default=0) + 1:08X}"
+                    node.set(para_id, value)
+                values.add(value)
+
+
+def _validate_update_confirmation(ir: dict, mapping: dict, previous: Path) -> None:
+    confirmation = (mapping.get("update_context") or {}).get("confirmation") or {}
+    if not (confirmation.get("approved_by") or confirmation.get("approval_reference")):
+        raise DocxBuildError("Update requires user confirmation of the concrete change summary.")
+    if confirmation.get("previous_docx_sha256") != compute_file_sha256(previous):
+        raise DocxBuildError("Update confirmation does not match the previous DOCX.")
+    if confirmation.get("proposed_ir_sha256") != compute_content_hash(ir):
+        raise DocxBuildError("Update confirmation is stale: proposed IR changed after approval.")
+
+
 def _populate_table_rows_on_table(
     tbl: Table,
     items: list[Any],
@@ -911,6 +999,7 @@ def _populate_table_rows_on_table(
     empty_behavior: str = "keep_empty_row",
     empty_row_values: dict[str, str] | None = None,
     preserve_existing_rows: bool = False,
+    sample_row_end: int | None = None,
 ) -> int:
     """Clone `template_row_index` once per item, preserving row/cell formatting and widths.
 
@@ -928,6 +1017,15 @@ def _populate_table_rows_on_table(
 
     proto_tr = tbl.rows[resolved_idx]._tr
     tbl_el = tbl._tbl
+    if sample_row_end is not None and not preserve_existing_rows:
+        if not resolved_idx <= sample_row_end < len(tbl.rows):
+            raise DocxBuildError("sample_row_end must include prototype within the table.")
+        for row in list(tbl.rows)[resolved_idx + 1 : sample_row_end + 1]:
+            tbl_el.remove(row._tr)
+    for _node in proto_tr.iter(qn("w:vMerge")):
+        raise DocxBuildError(
+            "Repeating data rows with vertical merges need an explicit block mapping."
+        )
 
     if not items:
         if preserve_existing_rows:
@@ -938,7 +1036,7 @@ def _populate_table_rows_on_table(
         # Keep prototype row populated with optional empty_row_values (or cleared tokens)
         row = tbl.rows[resolved_idx]
         for c_idx, cell in enumerate(row.cells):
-            fallback = str((empty_row_values or {}).get(str(c_idx), ""))
+            fallback = _stringify_value((empty_row_values or {}).get(str(c_idx), ""))
             _set_cell_text_preserving_format(cell, fallback, strip_auto_numbering=True)
         return 0
 
@@ -954,14 +1052,19 @@ def _populate_table_rows_on_table(
             proto_tr.addprevious(cloned_tr)
             new_row = tbl.rows[resolved_idx + item_idx]
 
+        written_cells = set()
         for col_spec in columns_spec:
             c_idx = int(col_spec["col_index"])
             if c_idx < 0 or c_idx >= len(new_row.cells):
                 raise DocxBuildError(
                     f"col_index={c_idx} out of range for table row with {len(new_row.cells)} cells."
                 )
+            cell_element = new_row.cells[c_idx]._tc
+            if cell_element in written_cells:
+                raise DocxBuildError("Multiple mappings target the same horizontally merged cell.")
+            written_cells.add(cell_element)
             if "literal" in col_spec:
-                val_str = str(col_spec["literal"])
+                val_str = _stringify_value(col_spec["literal"])
             else:
                 found, raw_val = _resolve_path(
                     item,
@@ -972,7 +1075,7 @@ def _populate_table_rows_on_table(
                 if found:
                     val_str = _stringify_value(raw_val)
                 else:
-                    val_str = str(col_spec.get("default_if_missing", "chưa cấp"))
+                    val_str = _stringify_value(col_spec.get("default_if_missing", "chưa cấp"))
             _set_cell_text_preserving_format(
                 new_row.cells[c_idx],
                 val_str,
@@ -988,12 +1091,27 @@ def _populate_table_rows_on_table(
     return len(items)
 
 
-def _compute_available_image_box_inches(doc: Document) -> tuple[float, float]:
+def _compute_available_image_box_inches(
+    doc: Document,
+    para: Paragraph | None = None,
+) -> tuple[float, float]:
     """Return `(available_width_in, available_height_in)` from the document's section margins."""
     default_w, default_h = 6.2, 8.0
     if not doc.sections:
         return default_w, default_h
     sec = doc.sections[0]
+    if para is not None:
+        # A paragraph-level sectPr closes the preceding section, not the following one.
+        ancestor = para._p
+        while ancestor.getparent() is not doc.element.body and ancestor.getparent() is not None:
+            ancestor = ancestor.getparent()
+        for element in [ancestor, *ancestor.itersiblings()]:
+            sect = (
+                element.find(f".//{qn('w:sectPr')}") if element.tag != qn("w:sectPr") else element
+            )
+            if sect is not None:
+                sec = next((s for s in doc.sections if s._sectPr is sect), sec)
+                break
     try:
         page_w = float(sec.page_width.inches) if sec.page_width else 8.27
         left_m = float(sec.left_margin.inches) if sec.left_margin else 1.0
@@ -1002,6 +1120,15 @@ def _compute_available_image_box_inches(doc: Document) -> tuple[float, float]:
         top_m = float(sec.top_margin.inches) if sec.top_margin else 0.8
         bottom_m = float(sec.bottom_margin.inches) if sec.bottom_margin else 0.85
         avail_w = max(1.0, page_w - left_m - right_m)
+        if para is not None:
+            for indent in (para.paragraph_format.left_indent, para.paragraph_format.right_indent):
+                if indent is not None:
+                    avail_w -= max(0, indent.inches)
+            for cell in para._p.iterancestors(qn("w:tc")):
+                width = cell.find(f"{qn('w:tcPr')}/{qn('w:tcW')}")
+                if width is not None and width.get(qn("w:type")) == "dxa":
+                    avail_w = min(avail_w, max(0.1, int(width.get(qn("w:w"))) / 1440 - 0.16))
+        avail_w = max(0.1, avail_w)
         # Reserve vertical breathing room for section heading + diagram caption
         avail_h = max(1.5, page_h - top_m - bottom_m - 1.5)
         return avail_w, avail_h
@@ -1047,6 +1174,306 @@ def _collect_embedded_image_hashes(doc: Document) -> tuple[int, set[str]]:
     return drawing_count, hashes
 
 
+def _image_inventory(root: Any, part: Any) -> Counter:
+    result: Counter = Counter()
+    for drawing in root.iter(qn("w:drawing")):
+        for blip in drawing.iter(qn("a:blip")):
+            rel = part.rels.get(blip.get(qn("r:embed")))
+            if rel is not None and not rel.is_external:
+                result[hashlib.sha256(rel.target_part.blob).hexdigest()] += 1
+    return result
+
+
+def _replaced_artwork(doc: Document, mapping: dict) -> tuple[int, Counter]:
+    targets = []
+    for op in mapping.get("operations", []):
+        if op.get("op") in {"insert_erd_image", "remove_paragraph"}:
+            story, ref = _story(doc, str(op.get("target", "")))
+            match = _PARA_REF_RE.fullmatch(ref)
+            if match:
+                targets.append((story.paragraphs[int(match[1])]._p, story.part))
+        elif op.get("op") == "repeat_block":
+            elements = _resolve_block_elements(doc, op["block"], inspect_template_from_doc(doc))
+            paragraphs = [el for el in elements if el.tag == qn("w:p")]
+            for sub in op.get("item_operations", []):
+                match = _PARA_REF_RE.fullmatch(str(sub.get("relative_ref", "")))
+                if sub.get("op") == "insert_erd_image" and match:
+                    targets.append((paragraphs[int(match[1])], doc.part))
+    count = 0
+    inventory: Counter = Counter()
+    seen = set()
+    for root, part in targets:
+        if root in seen:
+            continue
+        seen.add(root)
+        count += sum(1 for _ in root.iter(qn("w:drawing")))
+        inventory.update(_image_inventory(root, part))
+    return count, inventory
+
+
+def inspect_template_from_doc(doc: Document) -> dict:
+    """Minimal bookmark spans for resolving mapped source blocks in artwork QA."""
+    opened = {}
+    bookmarks = []
+    for index, child in enumerate(doc.element.body):
+        for node in child.iter():
+            if node.tag == qn("w:bookmarkStart"):
+                opened[node.get(qn("w:id"))] = (node.get(qn("w:name")), index)
+            elif node.tag == qn("w:bookmarkEnd"):
+                start = opened.pop(node.get(qn("w:id")), None)
+                if start:
+                    bookmarks.append(
+                        {"name": start[0], "start_body_index": start[1], "end_body_index": index}
+                    )
+    return {"bookmarks": bookmarks}
+
+
+def _mark_table_scope(doc: Document, elements: list[Any], key: str) -> None:
+    paragraphs = [p for el in elements for p in el.iter(qn("w:p"))]
+    if not paragraphs:
+        return
+    ident = str(
+        max(
+            (
+                int(n.get(qn("w:id")))
+                for n in doc.element.iter(qn("w:bookmarkStart"))
+                if (n.get(qn("w:id")) or "").isdigit()
+            ),
+            default=0,
+        )
+        + 1
+    )
+    start = OxmlElement("w:bookmarkStart")
+    start.set(qn("w:id"), ident)
+    start.set(qn("w:name"), "dbdesign_" + hashlib.sha256(key.encode()).hexdigest()[:20])
+    end = OxmlElement("w:bookmarkEnd")
+    end.set(qn("w:id"), ident)
+    paragraphs[0].append(start)
+    paragraphs[-1].append(end)
+
+
+def _table_document_scope(
+    doc: Document,
+    key: str,
+    name: str,
+    *,
+    single_table: bool = False,
+) -> tuple[str, list[list[str]], list[str]]:
+    """Locate the actual per-table section; never borrow a column from another table."""
+    children = list(doc.element.body)
+    bookmark = "dbdesign_" + hashlib.sha256(key.encode()).hexdigest()[:20]
+    start = end = None
+    bookmark_id = None
+    for index, child in enumerate(children):
+        for node in child.iter(qn("w:bookmarkStart")):
+            if node.get(qn("w:name")) == bookmark:
+                start, bookmark_id = index, node.get(qn("w:id"))
+        if bookmark_id is not None:
+            for node in child.iter(qn("w:bookmarkEnd")):
+                if node.get(qn("w:id")) == bookmark_id:
+                    end = index
+    if start is None or end is None:
+        # For externally authored documents, accept a dedicated table heading.
+        pattern = re.compile(r"(?<![\w.])" + re.escape(key) + r"(?!\w)")
+        for index, child in enumerate(children):
+            if child.tag != qn("w:p"):
+                continue
+            text = "".join(n.text or "" for n in child.iter(qn("w:t")))
+            paragraph = Paragraph(child, doc)
+            if pattern.search(text) and (
+                text.strip() in {key, name}
+                or (paragraph.style and paragraph.style.name.startswith("Heading"))
+                or re.match(r"(?i)^\s*(bảng|table)\s", text)
+            ):
+                start = index
+                end = len(children) - 1
+                for following in range(index + 1, len(children)):
+                    node = children[following]
+                    if node.tag == qn("w:p"):
+                        p = Paragraph(node, doc)
+                        if p.style and p.style.name.startswith("Heading"):
+                            end = following - 1
+                            break
+                break
+    if single_table and bookmark_id is None:
+        start, end = 0, len(children) - 1
+    if start is None or end is None:
+        return "", [], []
+    elements = children[start : end + 1]
+    text = "\n".join(
+        "".join(n.text or "" for n in p.iter(qn("w:t")))
+        for el in elements
+        for p in el.iter(qn("w:p"))
+    )
+    rows = []
+    for el in elements:
+        for row in el.iter(qn("w:tr")):
+            rows.append(
+                [
+                    "".join(t.text or "" for t in cell.iter(qn("w:t"))).strip()
+                    for cell in row.findall(qn("w:tc"))
+                ]
+            )
+    prose = [
+        "".join(n.text or "" for n in el.iter(qn("w:t"))) for el in elements if el.tag == qn("w:p")
+    ]
+    return text, rows, prose
+
+
+def _verify_untouched_table_content(
+    source_tables: list[Table],
+    output_tables: list[Table],
+    operations: list[dict],
+    report: DocxQAReport,
+) -> None:
+    changed = {}
+    for operation in operations:
+        match = re.match(r"tbl:(\d+)", str(operation.get("target", "")))
+        if not match:
+            continue
+        index = int(match[1])
+        table = source_tables[index]
+        cells, rows = changed.setdefault(index, (set(), set()))
+        name = operation.get("op")
+        if name == "set_table_cell":
+            cell_match = _CELL_REF_RE.fullmatch(operation["target"])
+            _, ri, ci = map(int, cell_match.groups())
+            cells.add(table.rows[ri].cells[ci]._tc)
+        elif name == "populate_table_rows" and not operation.get("preserve_existing_rows"):
+            start = int(operation.get("template_row_index", 1))
+            if start < 0:
+                start += len(table.rows)
+            end = int(operation.get("sample_row_end", start))
+            rows.update(row._tr for row in list(table.rows)[start : end + 1])
+        elif name == "remove_table_row":
+            row_index = int(operation["target"].rsplit(":r", 1)[1])
+            rows.add(table.rows[row_index]._tr)
+    row_inventory = Counter(str(row._tr.xml) for table in output_tables for row in table.rows)
+    cell_inventory = Counter(
+        str(cell.xml)
+        for table in output_tables
+        for row in table.rows
+        for cell in row._tr.findall(qn("w:tc"))
+    )
+    for index, (changed_cells, changed_rows) in changed.items():
+        for row in source_tables[index].rows:
+            if row._tr in changed_rows:
+                continue
+            if any(cell in changed_cells for cell in row._tr.findall(qn("w:tc"))):
+                for cell in row._tr.findall(qn("w:tc")):
+                    if cell in changed_cells:
+                        continue
+                    key = str(cell.xml)
+                    if cell_inventory[key] <= 0:
+                        report.add_error(
+                            "DOCX-MANUAL-CONTENT-LOST",
+                            f"tbl:{index}",
+                            "An untouched cell in a modified table disappeared.",
+                        )
+                    cell_inventory[key] -= 1
+            else:
+                key = str(row._tr.xml)
+                if row_inventory[key] <= 0:
+                    report.add_error(
+                        "DOCX-MANUAL-CONTENT-LOST",
+                        f"tbl:{index}",
+                        "An untouched row in a modified table disappeared.",
+                    )
+                row_inventory[key] -= 1
+
+
+def _el_xml(el: Any) -> str:
+    return str(el.xml) if hasattr(el, "xml") else etree.tostring(el, encoding="unicode")
+
+
+def _verify_untouched_content(
+    previous: Document, output: Document, mapping: dict, report: DocxQAReport
+) -> None:
+    """Compare unchanged source blocks rather than relying on optional snippet lists."""
+    excluded = set()
+    inspection = inspect_template_from_doc(previous)
+    children = list(previous.element.body)
+    for op in mapping.get("operations", []):
+        target = str(op.get("target", ""))
+        if target.startswith(("header:", "footer:")):
+            continue
+        if op.get("op") == "repeat_block":
+            excluded.update(_resolve_block_elements(previous, op["block"], inspection))
+        elif target.startswith("p:"):
+            match = _PARA_REF_RE.fullmatch(target)
+            if match:
+                excluded.add(previous.paragraphs[int(match[1])]._p)
+        elif target.startswith("tbl:"):
+            match = re.match(r"tbl:(\d+)", target)
+            if match:
+                excluded.add(previous.tables[int(match[1])]._tbl)
+    inventory = Counter(_el_xml(el) for el in output.element.body)
+    for el in children:
+        if el not in excluded and el.tag not in {qn("w:bookmarkStart"), qn("w:bookmarkEnd")}:
+            el_key = _el_xml(el)
+            if inventory[el_key] == 0:
+                report.add_error(
+                    "DOCX-MANUAL-CONTENT-LOST",
+                    "previous.body",
+                    "An untouched previous document block changed or disappeared.",
+                )
+            else:
+                inventory[el_key] -= 1
+    _verify_untouched_table_content(
+        previous.tables,
+        output.tables,
+        mapping.get("operations", []),
+        report,
+    )
+    # Headers/footers are compared individually, excluding only explicitly mapped blocks.
+    for section_index, section in enumerate(previous.sections):
+        if section_index >= len(output.sections):
+            continue
+        for kind in ("header", "footer"):
+            for variant, prefix in (
+                ("default", ""),
+                ("first", "first_page_"),
+                ("even", "even_page_"),
+            ):
+                source_story = getattr(section, prefix + kind)
+                dest_story = getattr(output.sections[section_index], prefix + kind)
+                if source_story.is_linked_to_previous and dest_story.is_linked_to_previous:
+                    continue
+                excluded_story = set()
+                ref_prefix = f"{kind}:{section_index}:{variant}:"
+                for op in mapping.get("operations", []):
+                    target = str(op.get("target", ""))
+                    if target.startswith(ref_prefix):
+                        ref = target[len(ref_prefix) :]
+                        match = _PARA_REF_RE.fullmatch(ref)
+                        if match:
+                            excluded_story.add(source_story.paragraphs[int(match[1])]._p)
+                        match = re.match(r"tbl:(\d+)", ref)
+                        if match:
+                            excluded_story.add(source_story.tables[int(match[1])]._tbl)
+                remaining = Counter(_el_xml(el) for el in dest_story._element)
+                for el in source_story._element:
+                    el_key = _el_xml(el)
+                    if el not in excluded_story and remaining[el_key] == 0:
+                        report.add_error(
+                            "DOCX-MANUAL-CONTENT-LOST",
+                            ref_prefix,
+                            "Untouched header/footer content was not preserved.",
+                        )
+                    remaining[el_key] -= 1
+                story_ops = [
+                    dict(op, target=op["target"][len(ref_prefix) :])
+                    for op in mapping.get("operations", [])
+                    if str(op.get("target", "")).startswith(ref_prefix)
+                ]
+                _verify_untouched_table_content(
+                    source_story.tables,
+                    dest_story.tables,
+                    story_ops,
+                    report,
+                )
+
+
 def _apply_paragraph_op(
     para: Paragraph,
     op_spec: dict[str, Any],
@@ -1078,9 +1505,7 @@ def _apply_paragraph_op(
             context, op_spec.get("source"), parent_item=parent_item, index0=index0
         )
         img_path = (
-            resolve_workspace_path(img_path_raw, workspace_root)
-            if found and img_path_raw
-            else None
+            resolve_workspace_path(img_path_raw, workspace_root) if found and img_path_raw else None
         )
         if img_path is not None and not is_safe_workspace_path(img_path, workspace_root):
             report.add_error(
@@ -1095,6 +1520,8 @@ def _apply_paragraph_op(
                 from PIL import Image, UnidentifiedImageError
 
                 with Image.open(img_path) as img:
+                    if img.width * img.height > 64_000_000:
+                        raise ValueError("ERD PNG exceeds the 64 million pixel export budget")
                     img.verify()
                 with Image.open(img_path) as img:
                     if img.format != "PNG":
@@ -1102,7 +1529,14 @@ def _apply_paragraph_op(
                     px_w, px_h = img.size
                     if px_w <= 0 or px_h <= 0:
                         raise ValueError(f"Invalid image dimensions {px_w}x{px_h}")
-            except (ImportError, OSError, UnidentifiedImageError, ValueError) as exc:
+                    image_dpi = img.info.get("dpi", (192.0, 192.0))[0]
+            except (
+                ImportError,
+                OSError,
+                UnidentifiedImageError,
+                ValueError,
+                Image.DecompressionBombError,
+            ) as exc:
                 report.add_error(
                     "DOCX-ERD-IMAGE-INVALID",
                     op_id,
@@ -1111,7 +1545,7 @@ def _apply_paragraph_op(
                 return False
 
             avail_w, avail_h = (
-                _compute_available_image_box_inches(doc) if doc is not None else (6.2, 8.0)
+                _compute_available_image_box_inches(doc, para) if doc is not None else (6.2, 8.0)
             )
             max_w_raw = op_spec.get("max_width_inches") or op_spec.get("width_inches")
             max_w = float(max_w_raw) if max_w_raw is not None else None
@@ -1121,8 +1555,13 @@ def _apply_paragraph_op(
                 avail_w=avail_w,
                 avail_h=avail_h,
                 max_width_inches=max_w,
+                dpi=image_dpi if image_dpi > 0 else 192.0,
             )
 
+            # An image insertion explicitly replaces drawings only at its mapped slot.
+            for drawing in list(para._p.iter(qn("w:drawing"))):
+                drawing.getparent().remove(drawing)
+            para.paragraph_format.line_spacing = 1.0
             token = op_spec.get("token")
             if token:
                 _replace_token_in_paragraph(para, token, "")
@@ -1166,16 +1605,18 @@ def _apply_paragraph_op(
             replacements = [
                 {
                     "token": op_spec["token"],
-                    "source": op_spec.get("source"),
-                    "literal": op_spec.get("literal"),
-                    "default_if_missing": op_spec.get("default_if_missing"),
+                    **{
+                        key: op_spec[key]
+                        for key in ("source", "literal", "default_if_missing")
+                        if key in op_spec
+                    },
                 }
             ]
         all_ok = True
         for rep in replacements:
             token = rep["token"]
-            if "literal" in rep and rep["literal"] is not None:
-                val_str = str(rep["literal"])
+            if "literal" in rep:
+                val_str = _stringify_value(rep["literal"])
             else:
                 found, raw_val = _resolve_path(
                     context, rep.get("source"), parent_item=parent_item, index0=index0
@@ -1211,7 +1652,7 @@ def _apply_paragraph_op(
 
     if op_name == "set_paragraph_text":
         if "literal" in op_spec:
-            val_str = str(op_spec["literal"])
+            val_str = _stringify_value(op_spec["literal"])
         else:
             found, raw_val = _resolve_path(
                 context, op_spec.get("source"), parent_item=parent_item, index0=index0
@@ -1219,7 +1660,7 @@ def _apply_paragraph_op(
             if found and _stringify_value(raw_val) != "":
                 val_str = _stringify_value(raw_val)
             elif "default_if_missing" in op_spec and op_spec["default_if_missing"] is not None:
-                val_str = str(op_spec["default_if_missing"])
+                val_str = _stringify_value(op_spec["default_if_missing"])
             elif found:
                 val_str = ""
             else:
@@ -1272,9 +1713,7 @@ def _resolve_block_elements(
         )
 
     elements = [
-        el
-        for el in body_children[start_idx : end_idx + 1]
-        if el.tag in {qn("w:p"), qn("w:tbl")}
+        el for el in body_children[start_idx : end_idx + 1] if el.tag in {qn("w:p"), qn("w:tbl")}
     ]
     if not elements:
         raise DocxBuildError(
@@ -1311,12 +1750,26 @@ def build_docx(
                 f"Refusing to overwrite previous DOCX '{prev_path}'. "
                 "Specify a separate output path."
             )
+        _validate_update_confirmation(ir, mapping, prev_path)
+        if compute_file_sha256(prev_path) != compute_file_sha256(tpl_path):
+            raise DocxBuildError(
+                "Update must populate the inspected previous DOCX copy to preserve manual content. "
+                "Use previous DOCX as --template after checking standard-template structure."
+            )
 
     # 1. Validate Design IR before touching the document.
     ir_report = evaluate_qa(ir, stage="design")
     if not ir_report.passed:
         err_summary = "; ".join(e.format_line() for e in ir_report.errors)
         raise DocxBuildError(f"Design IR failed design-stage QA: {err_summary}")
+
+    for table in ir.get("tables", []):
+        for column in table.get("columns", []):
+            if "chưa cấp" in format_data_type(column):
+                raise DocxBuildError(
+                    f"Input type/bounds are incomplete for {table_key(table)}.{column['name']}; "
+                    "propose a correction and obtain confirmation before generating DOCX."
+                )
 
     # 2. Validate mapping structure & template content hash.
     if not isinstance(mapping, dict) or "operations" not in mapping:
@@ -1334,8 +1787,8 @@ def build_docx(
 
     # 4. Copy the original template to output_path (never mutate source template).
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(tpl_path, out_path)
-    doc = _open_docx(out_path, label="Output copy")
+    doc = _open_docx(tpl_path, label="Template")
+    workspace_root = workspace_root or out_path.resolve().parent
 
     # Resolve ALL targets BEFORE mutating the XML tree so cloning never shifts indices.
     resolved_ops: list[tuple[dict[str, Any], Any]] = []
@@ -1351,36 +1804,52 @@ def build_docx(
             "insert_erd_image",
         }:
             target = str(op_spec.get("target", ""))
+            story, target = _story(doc, target)
             m = _PARA_REF_RE.match(target)
             if not m:
                 raise DocxBuildError(f"Invalid paragraph ref '{target}' in operation {op_idx}.")
             p_idx = int(m.group(1))
-            if p_idx >= len(doc.paragraphs):
+            if p_idx >= len(story.paragraphs):
                 raise DocxBuildError(f"Paragraph ref '{target}' out of range.")
-            resolved_ops.append((op_spec, doc.paragraphs[p_idx]))
+            resolved_ops.append((op_spec, story.paragraphs[p_idx]))
 
         elif op_name == "set_table_cell":
             target = str(op_spec.get("target", ""))
+            story, target = _story(doc, target)
             m = _CELL_REF_RE.match(target)
             if not m:
                 raise DocxBuildError(f"Invalid cell ref '{target}' in operation {op_idx}.")
             t_idx, r_idx, c_idx = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            if t_idx >= len(doc.tables):
+            if t_idx >= len(story.tables):
                 raise DocxBuildError(f"Table ref 'tbl:{t_idx}' out of range.")
-            tbl = doc.tables[t_idx]
+            tbl = story.tables[t_idx]
             if r_idx >= len(tbl.rows) or c_idx >= len(tbl.rows[r_idx].cells):
                 raise DocxBuildError(f"Cell ref '{target}' out of range.")
-            resolved_ops.append((op_spec, (tbl, r_idx, c_idx)))
+            resolved_ops.append((op_spec, tbl.rows[r_idx].cells[c_idx]))
 
         elif op_name == "populate_table_rows":
             target = str(op_spec.get("target", ""))
+            story, target = _story(doc, target)
             m = _TBL_REF_RE.match(target)
             if not m:
                 raise DocxBuildError(f"Invalid table ref '{target}' in operation {op_idx}.")
             t_idx = int(m.group(1))
-            if t_idx >= len(doc.tables):
+            if t_idx >= len(story.tables):
                 raise DocxBuildError(f"Table ref '{target}' out of range.")
-            resolved_ops.append((op_spec, doc.tables[t_idx]))
+            resolved_ops.append((op_spec, story.tables[t_idx]))
+
+        elif op_name in {"remove_paragraph", "remove_table_row"}:
+            story, target = _story(doc, str(op_spec.get("target", "")))
+            if op_name == "remove_paragraph":
+                match = _PARA_REF_RE.fullmatch(target)
+                if not match:
+                    raise DocxBuildError(f"Invalid paragraph ref '{target}'.")
+                resolved_ops.append((op_spec, story.paragraphs[int(match[1])]._p))
+            else:
+                match = re.fullmatch(r"tbl:(\d+):r(\d+)", target)
+                if not match:
+                    raise DocxBuildError(f"Invalid row ref '{target}'.")
+                resolved_ops.append((op_spec, story.tables[int(match[1])].rows[int(match[2])]._tr))
 
         elif op_name == "repeat_block":
             block_spec = op_spec.get("block")
@@ -1423,15 +1892,14 @@ def build_docx(
             report.applied_operations += 1
 
         elif op_name == "set_table_cell":
-            tbl, r_idx, c_idx = target_obj
             if "literal" in op_spec:
-                val_str = str(op_spec["literal"])
+                val_str = _stringify_value(op_spec["literal"])
             else:
                 found, raw_val = _resolve_path(ir, op_spec.get("source"))
                 if found:
                     val_str = _stringify_value(raw_val)
                 elif "default_if_missing" in op_spec:
-                    val_str = str(op_spec["default_if_missing"])
+                    val_str = _stringify_value(op_spec["default_if_missing"])
                 else:
                     if op_spec.get("required"):
                         report.add_error(
@@ -1441,10 +1909,16 @@ def build_docx(
                         )
                     val_str = "chưa cấp"
             _set_cell_text_preserving_format(
-                tbl.rows[r_idx].cells[c_idx],
+                target_obj,
                 val_str,
                 replace_token=op_spec.get("replace_token"),
             )
+            report.applied_operations += 1
+
+        elif op_name in {"remove_paragraph", "remove_table_row"}:
+            if target_obj.tag == qn("w:p") and target_obj.find(f".//{qn('w:sectPr')}") is not None:
+                raise DocxBuildError("Cannot remove a paragraph containing section geometry.")
+            target_obj.getparent().remove(target_obj)
             report.applied_operations += 1
 
         elif op_name == "populate_table_rows":
@@ -1459,6 +1933,7 @@ def build_docx(
                 empty_behavior=str(op_spec.get("empty_behavior", "keep_empty_row")),
                 empty_row_values=op_spec.get("empty_row_values"),
                 preserve_existing_rows=bool(op_spec.get("preserve_existing_rows", False)),
+                sample_row_end=op_spec.get("sample_row_end"),
             )
             report.repeated_block_counts[op_id] = count
             report.applied_operations += 1
@@ -1490,6 +1965,14 @@ def build_docx(
 
                 block_paras = [Paragraph(el, doc) for el in cloned_els if el.tag == qn("w:p")]
                 block_tbls = [Table(el, doc) for el in cloned_els if el.tag == qn("w:tbl")]
+                sub_cells = {}
+                for sub_op in item_ops:
+                    if sub_op.get("op") == "set_table_cell":
+                        match = _CELL_REF_RE.fullmatch(str(sub_op.get("relative_ref", "")))
+                        if not match:
+                            raise DocxBuildError("Invalid relative cell reference.")
+                        ti, ri, ci = map(int, match.groups())
+                        sub_cells[id(sub_op)] = block_tbls[ti].rows[ri].cells[ci]
 
                 for sub_op in item_ops:
                     sub_name = sub_op["op"]
@@ -1519,6 +2002,20 @@ def build_docx(
                             index0=item_idx,
                             report=report,
                         )
+                    elif sub_name == "set_table_cell":
+                        cell = sub_cells[id(sub_op)]
+                        found, value = _resolve_path(
+                            item, sub_op.get("source"), parent_item=ir, index0=item_idx
+                        )
+                        if "literal" in sub_op:
+                            value = sub_op["literal"]
+                        elif not found:
+                            if sub_op.get("required"):
+                                report.add_error("DOCX-MISSING-VALUE", op_id, rel_ref)
+                            value = sub_op.get("default_if_missing", "chưa cấp")
+                        _set_cell_text_preserving_format(
+                            cell, _stringify_value(value), replace_token=sub_op.get("replace_token")
+                        )
                     elif sub_name == "populate_table_rows":
                         m = _TBL_REF_RE.match(rel_ref)
                         if not m:
@@ -1546,9 +2043,13 @@ def build_docx(
                             preserve_existing_rows=bool(
                                 sub_op.get("preserve_existing_rows", False)
                             ),
+                            sample_row_end=sub_op.get("sample_row_end"),
                         )
                     else:
                         raise DocxBuildError(f"Unsupported repeat_block sub-op '{sub_name}'.")
+
+                if op_spec.get("source") == "tables" and isinstance(item, dict):
+                    _mark_table_scope(doc, cloned_els, table_key(item))
 
             # Remove original prototype block elements after all clones are inserted.
             for el in proto_els:
@@ -1562,7 +2063,16 @@ def build_docx(
     if tpl_inspection["fields"]:
         _enable_update_fields_on_open(doc)
 
-    doc.save(str(out_path))
+    _unique_ooxml_ids(doc)
+    # Save in the same directory and replace only after a complete ZIP is written.
+    # Source read-only flags are never copied; failures leave an existing output intact.
+    handle, temporary = tempfile.mkstemp(suffix=".docx", dir=out_path.parent)
+    os.close(handle)
+    try:
+        doc.save(temporary)
+        os.replace(temporary, out_path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
     # 6. Run deterministic Document QA on the saved output copy.
     return verify_docx(
@@ -1594,6 +2104,7 @@ def verify_docx(
     """Run deterministic Document QA verifying readability, integrity, coverage, and structure."""
     tpl_path = _validate_docx_path(Path(template_path), label="Template")
     out_path = Path(docx_path)
+    workspace_root = workspace_root or out_path.resolve().parent
 
     expected_sha = str(mapping.get("template_content_sha256") or "")
     actual_tpl_sha = compute_file_sha256(tpl_path)
@@ -1638,6 +2149,18 @@ def verify_docx(
         report.document_status = "draft"
         return report
 
+    ir_checks = evaluate_qa(
+        ir,
+        stage="delivery"
+        if ir.get("erd_diagrams") and (mapping.get("erd_policy") or {}).get("required", True)
+        else "design",
+    )
+    if not ir_checks.passed:
+        report.errors.extend(ir_checks.errors)
+        report.passed = False
+        report.document_status = "draft"
+        return report
+
     tpl_inspection = inspect_template(tpl_path)
     out_inspection = inspect_template(out_path)
 
@@ -1679,11 +2202,28 @@ def verify_docx(
             for cell in row.cells:
                 all_text_chunks.append(cell.text)
     combined_text = "\n".join(all_text_chunks)
+    full_text = "\n".join(n.text or "" for n in out_doc.element.body.iter(qn("w:t")))
+    for part in out_doc.part.related_parts.values():
+        if hasattr(part, "element") and part.content_type.endswith(("header+xml", "footer+xml")):
+            full_text += "\n" + "\n".join(n.text or "" for n in part.element.iter(qn("w:t")))
+    # Join split runs before looking for leftover template placeholders.
+    for root in [
+        out_doc.element,
+        *[p.element for p in out_doc.part.related_parts.values() if hasattr(p, "element")],
+    ]:
+        for paragraph in root.iter(qn("w:p")):
+            text = "".join(n.text or "" for n in paragraph.iter(qn("w:t")))
+            if re.search(r"\{\{[^}]+\}\}", text):
+                report.add_error("DOCX-PLACEHOLDER-REMAINS", "document", text)
+            if re.search(r"(?i)bản nháp\s*[-–—]?\s*chưa phê duyệt", text):
+                report.add_error("DOCX-STALE-APPROVAL-LABEL", "document", text)
 
-    for paragraph in out_doc.paragraphs:
-        if re.search(r"(?im)^\s*(?:UNIQUE\s*\(|CHECK\s*\()", paragraph.text):
+    for element in out_doc.element.body.iter(qn("w:p")):
+        paragraph_text = "".join(n.text or "" for n in element.iter(qn("w:t")))
+        if re.search(r"(?im)^\s*(?:UNIQUE\s*\(|CHECK\s*\()", paragraph_text):
             report.add_error(
-                "DOCX-RAW-CONSTRAINT-SQL", "document.body",
+                "DOCX-RAW-CONSTRAINT-SQL",
+                "document.body",
                 "Raw UNIQUE/CHECK SQL is not permitted under table details; "
                 "use field flags or business prose.",
             )
@@ -1693,7 +2233,51 @@ def verify_docx(
     for table in ir.get("tables", []):
         tkey = table_key(table)
         tname = table["name"]
-        if tname not in combined_text:
+        table_text, column_rows, table_prose = _table_document_scope(
+            out_doc,
+            tkey,
+            tname,
+            single_table=len(ir.get("tables", [])) == 1,
+        )
+        if not table_text:
+            report.add_error(
+                "DOCX-COVERAGE-SCOPE",
+                tkey,
+                "Cannot identify a dedicated table detail block for independent QA.",
+            )
+        flag_columns: dict[str, int] = {}
+        columns_by_name = {c["name"]: c for c in table.get("columns", [])}
+        for row in column_rows:
+            headers = {cell.strip().lower(): index for index, cell in enumerate(row)}
+            if ("nullable" in headers or "unique" in headers) and set(headers) & {
+                "name",
+                "column",
+                "field",
+                "tên cột",
+                "tên trường",
+                "type",
+                "kiểu dữ liệu",
+            }:
+                flag_columns = {
+                    key: headers[key] for key in ("nullable", "unique") if key in headers
+                }
+                continue
+            column = next(
+                (columns_by_name[value] for value in row if value in columns_by_name), None
+            )
+            if column is None:
+                continue
+            for flag, index in flag_columns.items():
+                if index >= len(row):
+                    continue
+                expected = _resolve_derived(f"$derived.{flag}_flag", column, parent_item=table)
+                if row[index] != expected:
+                    report.add_error(
+                        "DOCX-COLUMN-FLAG",
+                        f"{tkey}.{column['name']}.{flag}",
+                        f"Expected {expected!r}, found {row[index]!r}.",
+                    )
+        if not re.search(r"(?<!\w)" + re.escape(tname) + r"(?!\w)", table_text):
             report.add_error(
                 "DOCX-MISSING-TABLE",
                 tkey,
@@ -1703,19 +2287,39 @@ def verify_docx(
             cname = col["name"]
             if "chưa cấp" in format_data_type(col):
                 report.add_error(
-                    "DOCX-TYPE-DESIGN-INCOMPLETE", f"{tkey}.{cname}",
+                    "DOCX-TYPE-DESIGN-INCOMPLETE",
+                    f"{tkey}.{cname}",
                     "Choose the final type/bounds with design rationale before document delivery.",
                 )
-            if cname not in combined_text:
+            matching_rows = [row for row in column_rows if cname in row]
+            if not matching_rows:
                 report.add_error(
                     "DOCX-MISSING-COLUMN",
                     f"{tkey}.{cname}",
                     f"Column '{cname}' of table '{tname}' is not represented in generated DOCX.",
                 )
+            elif not any(format_data_type(col) in row for row in matching_rows):
+                report.add_error(
+                    "DOCX-COLUMN-TYPE",
+                    f"{tkey}.{cname}",
+                    "Column row does not contain the expected input SQL type/bounds.",
+                )
 
-        # Declared PK columns
+        # Key evidence must be explicit; a plain column name is not a PK declaration.
+        pk_summary = _format_pk_summary(table)
+        pk_prose = any(
+            line.strip() == pk_summary
+            or re.search(
+                r"(?i)(?:\bPK|khóa chính).*?:\s*" + re.escape(pk_summary) + r"(?!\w)", line
+            )
+            for line in table_prose
+        ) or any(pk_summary in row and any("PK" in cell for cell in row) for row in column_rows)
         for pk_col in _table_pk_columns(table):
-            if pk_col not in combined_text:
+            pk_flag = any(
+                pk_col in row and any(re.search(r"\bPK\b", cell) for cell in row)
+                for row in column_rows
+            )
+            if not (pk_prose or pk_flag):
                 report.add_error(
                     "DOCX-MISSING-PK",
                     f"{tkey}.{pk_col}",
@@ -1724,8 +2328,11 @@ def verify_docx(
 
         # Declared FKs (single and composite)
         for fk in extract_table_foreign_keys(table):
-            ref_base = fk["ref_table"].split(".")[-1]
-            if ref_base not in combined_text:
+            expected_mappings = [
+                f"{src} -> {fk['ref_table']}.{ref}"
+                for src, ref in zip(fk["columns"], fk["ref_columns"], strict=True)
+            ]
+            if not all(value in table_text for value in expected_mappings):
                 report.add_error(
                     "DOCX-MISSING-FK",
                     f"{tkey}->{fk['ref_table']}",
@@ -1736,9 +2343,13 @@ def verify_docx(
         for uc in (table.get("constraints") or {}).get("unique_constraints") or []:
             uc_cols = uc.get("columns") or []
             uc_name = uc.get("name")
-            if uc_name and uc_name in combined_text:
+            if uc_name and uc_name in table_text:
                 continue
-            if uc_cols and all(c in combined_text for c in uc_cols):
+            if uc_cols and set(uc_cols) == set(_table_pk_columns(table)):
+                continue
+            if len(uc_cols) == 1 and any(uc_cols[0] in row and "X" in row for row in column_rows):
+                continue
+            if f"Duy nhất: {', '.join(uc_cols)}" in table_text:
                 continue
             report.add_error(
                 "DOCX-MISSING-UNIQUE",
@@ -1756,7 +2367,7 @@ def verify_docx(
                 marker = f"check_business_description ({tkey}.{chk_name or expr})"
                 report.not_checked.append(marker)
                 continue
-            if description in combined_text:
+            if description in table_text:
                 continue
             report.add_error(
                 "DOCX-MISSING-CHECK",
@@ -1767,7 +2378,14 @@ def verify_docx(
         # Declared indexes
         for idx in table.get("indexes") or []:
             idx_name = idx["name"]
-            if idx_name not in combined_text:
+            omitted = any(
+                not u.get("required", True)
+                and u.get("ir_path") in {"tables[*].indexes", f"tables.{tkey}.indexes"}
+                for u in mapping.get("unresolved_mappings", [])
+            )
+            if omitted:
+                continue
+            if idx_name not in table_text:
                 report.add_error(
                     "DOCX-MISSING-INDEX",
                     f"{tkey}.{idx_name}",
@@ -1776,17 +2394,22 @@ def verify_docx(
 
         # Declared physical partitions
         part = table.get("partition")
-        if isinstance(part, dict):
+        partition_omitted = any(
+            not u.get("required", True)
+            and u.get("ir_path") in {"tables[*].partition", f"tables.{tkey}.partition"}
+            for u in mapping.get("unresolved_mappings", [])
+        )
+        if isinstance(part, dict) and not partition_omitted:
             strategy = part.get("strategy")
             part_keys = part.get("key_columns") or []
-            if strategy and strategy != "unknown" and strategy not in combined_text:
+            if strategy and strategy != "unknown" and strategy not in table_text:
                 report.add_error(
                     "DOCX-MISSING-PARTITION",
                     tkey,
                     f"Partition strategy '{strategy}' on '{tname}' is not represented in DOCX.",
                 )
             for pcol in part_keys:
-                if pcol not in combined_text:
+                if pcol not in table_text:
                     report.add_error(
                         "DOCX-MISSING-PARTITION",
                         f"{tkey}.{pcol}",
@@ -1810,8 +2433,11 @@ def verify_docx(
     tpl_doc = _open_docx(tpl_path, label="Template")
     tpl_drawings, tpl_img_hashes = _collect_embedded_image_hashes(tpl_doc)
     out_drawings, out_img_hashes = _collect_embedded_image_hashes(out_doc)
-    for orig_hash in tpl_img_hashes:
-        if orig_hash not in out_img_hashes:
+    replaced_drawings, replaced_images = _replaced_artwork(tpl_doc, mapping)
+    required_images = _image_inventory(tpl_doc.element.body, tpl_doc.part) - replaced_images
+    output_images = _image_inventory(out_doc.element.body, out_doc.part)
+    for orig_hash, count in required_images.items():
+        if output_images[orig_hash] < count:
             report.add_error(
                 "DOCX-TPL-IMAGE-LOST",
                 tpl_path.name,
@@ -1858,6 +2484,13 @@ def verify_docx(
     erd_status = erd_policy.get("status")
     semantic_review_done = bool(erd_policy.get("semantic_review_completed", False))
     erds_in_ir = list(ir.get("erd_diagrams") or [])
+    if erd_required and erds_in_ir:
+        artifacts = evaluate_erd_artifacts(
+            ir, workspace_root=workspace_root or out_path.resolve().parent
+        )
+        report.errors.extend(artifacts.errors)
+        report.warnings.extend(artifacts.warnings)
+        report.passed = report.passed and artifacts.passed
     erds_verified_embedded = False
 
     if erd_required:
@@ -1919,12 +2552,12 @@ def verify_docx(
                         f"Mapped ERD block for '{blk['erd_id']}' contains no drawing element.",
                     )
 
-            if out_drawings < tpl_drawings + expected_embed_count:
+            if out_drawings != tpl_drawings - replaced_drawings + expected_embed_count:
                 missing_erd_embeds += 1
                 report.add_error(
                     "DOCX-ERD-DRAWING-COUNT",
                     "erd_diagrams",
-                    f"Expected at least {tpl_drawings + expected_embed_count} drawings "
+                    f"Expected {tpl_drawings - replaced_drawings + expected_embed_count} drawings "
                     f"(template={tpl_drawings} + ERDs={expected_embed_count}), "
                     f"found {out_drawings}.",
                 )
@@ -1969,6 +2602,19 @@ def verify_docx(
         prev_p = Path(str(prev_raw))
         expected_prev_sha = update_ctx.get("previous_docx_sha256")
         if prev_p.is_file():
+            try:
+                _validate_update_confirmation(ir, mapping, prev_p)
+            except DocxBuildError as exc:
+                report.add_error("DOCX-UPDATE-CONFIRMATION", "update_context", str(exc))
+            if compute_file_sha256(prev_p) == compute_file_sha256(tpl_path):
+                _verify_untouched_content(_open_docx(prev_p), out_doc, mapping, report)
+                report.checked_artifacts.append("untouched_previous_content")
+            else:
+                report.add_error(
+                    "DOCX-UPDATE-BASE",
+                    "previous_docx",
+                    "Mapping must target the previous DOCX to preserve manual content.",
+                )
             actual_prev_sha = compute_file_sha256(prev_p)
             report.checked_artifacts.append("previous_docx_integrity_sha256")
             if expected_prev_sha and actual_prev_sha != expected_prev_sha:
@@ -2048,14 +2694,56 @@ def verify_docx(
             "approval evidence ('approved_by' or 'approval_reference'); refusing ready_for_review.",
         )
 
+    review = mapping.get("document_review") or {}
+    signoff_review_done = not prev_raw or review.get("previous_approvals_cleared") is True
+    if not signoff_review_done:
+        report.add_warning(
+            "DOCX-PRIOR-APPROVAL-REVIEW",
+            "document_review",
+            "Review and clear prior sign-off before marking an update ready.",
+        )
+    design_review = mapping.get("design_review") or {}
+    design_review_done = design_review.get("completed") is True and design_review.get(
+        "reviewed_ir_sha256"
+    ) == compute_content_hash(ir)
+    if not design_review_done:
+        report.not_checked.append("semantic_design_review")
+        report.add_warning(
+            "DOCX-DESIGN-REVIEW-PENDING",
+            "design_review",
+            "Semantic design review must cover this exact proposed IR.",
+        )
+    page_count = review.get("page_count")
+    visual_review_done = (
+        review.get("completed") is True
+        and bool(review.get("renderer"))
+        and isinstance(page_count, int)
+        and page_count > 0
+        and review.get("rendered_docx_sha256") == compute_file_sha256(out_path)
+        and set(review.get("reviewed_pages") or []) == set(range(1, page_count + 1))
+    )
+    if visual_review_done:
+        report.checked_artifacts.append("rendered_docx_all_pages_review_recorded")
+        report.not_checked = [item for item in report.not_checked if "visual" not in item]
+    else:
+        report.add_warning(
+            "DOCX-VISUAL-REVIEW-PENDING",
+            "document_review",
+            "Render and inspect every page of this exact DOCX before ready_for_review.",
+        )
+        report.not_checked.append("rendered_docx_all_pages")
+
     # Delivery gate: ready_for_review ONLY when all gates pass.
     is_draft = (
         not report.passed
         or has_required_unresolved
-        or len(report.unresolved_mappings) > 0
         or dbms_unknown
         or len(blocking_ir_findings) > 0
         or update_blocks_ready
+        or not visual_review_done
+        or not design_review_done
+        or not signoff_review_done
+        or not erd_required
         or (erd_required and (not erds_verified_embedded or not semantic_review_done))
     )
     report.document_status = "draft" if is_draft else "ready_for_review"
@@ -2200,8 +2888,11 @@ def main() -> None:
             if not report.passed:
                 sys.exit(1)
 
-    except (DocxBuildError, FileNotFoundError, json.JSONDecodeError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+    except (DocxBuildError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        print(
+            json.dumps({"error": "DOCX-INPUT", "message": str(exc)}, ensure_ascii=False),
+            file=sys.stderr,
+        )
         sys.exit(1)
 
 

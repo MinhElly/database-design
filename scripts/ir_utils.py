@@ -14,7 +14,7 @@ DEFAULT_SCHEMA_PATH = REPO_ROOT / "assets" / "ir.schema.json"
 
 def load_json(path: str | Path) -> dict[str, Any]:
     """Load a UTF-8 JSON file into a dictionary."""
-    with Path(path).open("r", encoding="utf-8") as fh:
+    with Path(path).open("r", encoding="utf-8-sig") as fh:
         return json.load(fh)
 
 
@@ -71,7 +71,6 @@ def validate_ir_schema(ir: dict[str, Any], schema_path: Path = DEFAULT_SCHEMA_PA
 def extract_table_foreign_keys(table: dict[str, Any]) -> list[dict[str, Any]]:
     """Return normalized declared FK relationships for a table (never inferred by column names)."""
     fks: list[dict[str, Any]] = []
-    covered_cols: set[str] = set()
     constraints = table.get("constraints") or {}
     for fk in constraints.get("foreign_keys") or []:
         cols = list(fk.get("columns") or [])
@@ -87,14 +86,18 @@ def extract_table_foreign_keys(table: dict[str, Any]) -> list[dict[str, Any]]:
                 "on_update": fk.get("on_update"),
             }
         )
-        covered_cols.update(cols)
 
     for col in table.get("columns", []):
-        if col["name"] in covered_cols:
-            continue
         fk_ref = col.get("fk_ref")
         if fk_ref:
             ref_tkey = format_table_ref(fk_ref.get("schema"), str(fk_ref["table"]))
+            if any(
+                fk["columns"] == [col["name"]]
+                and fk["ref_table"] == ref_tkey
+                and fk["ref_columns"] == [str(fk_ref["column"])]
+                for fk in fks
+            ):
+                continue
             fks.append(
                 {
                     "name": None,
@@ -124,14 +127,28 @@ def format_data_type(column: dict[str, Any]) -> str:
     base = dtype.lower()
     precision, scale = column.get("precision"), column.get("scale")
     if base in {"decimal", "numeric", "number"}:
+        if precision is not None and scale is None:
+            return f"{dtype}({precision})"
+        if base == "number" and scale is None:
+            return f"{dtype}({precision})" if precision is not None else dtype
         p = precision if precision is not None else "chưa cấp"
         s = scale if scale is not None else "chưa cấp"
         return f"{dtype}({p},{s})"
     length = column.get("length")
-    if base in {"char", "varchar", "nchar", "nvarchar", "character varying",
-                "character", "binary", "varbinary"}:
+    if base in {
+        "char",
+        "varchar",
+        "nchar",
+        "nvarchar",
+        "character varying",
+        "character",
+        "binary",
+        "varbinary",
+        "varchar2",
+        "nvarchar2",
+    }:
         return f"{dtype}({length if length is not None else 'chưa cấp'})"
-    return f"{dtype} (độ dài: {length})" if length is not None else dtype
+    return dtype
 
 
 def build_revision_entry(
@@ -161,9 +178,9 @@ def build_revision_entry(
         "change_type": "A" if mode == "create" else "M",
         "change_source": "N/A" if mode == "create" else (change_source or "N/A"),
         "old_version": "N/A" if mode == "create" else (old_version or "N/A"),
-        "change_desc": "Tạo mới" if mode == "create" else "\n".join(
-            f"- {change}" for change in clean_changes
-        ),
+        "change_desc": "Tạo mới"
+        if mode == "create"
+        else "\n".join(f"- {change}" for change in clean_changes),
         "new_version": new_version or "N/A",
     }
 
@@ -176,16 +193,22 @@ def relationship_multiplicity(table: dict[str, Any], fk: dict[str, Any]) -> dict
     cols = set(fk["columns"])
     lookup = {c["name"]: c for c in table.get("columns", [])}
     nulls = [lookup.get(name, {}).get("nullable") for name in cols]
-    parent_count = "1" if nulls and all(n is False for n in nulls) else (
-        "0..1" if any(n is True for n in nulls) else "unknown"
+    parent_count = (
+        "1"
+        if nulls and all(n is False for n in nulls)
+        else ("0..1" if any(n is True for n in nulls) else "unknown")
     )
     keys = [set(extract_table_pk_columns(table))]
-    keys.extend(set(u.get("columns") or []) for u in
-                (table.get("constraints") or {}).get("unique_constraints") or [])
+    keys.extend(
+        set(u.get("columns") or [])
+        for u in (table.get("constraints") or {}).get("unique_constraints") or []
+    )
     keys.extend({c["name"]} for c in table.get("columns", []) if c.get("unique"))
     unique_fk = any(key and key <= cols for key in keys)
-    return {"referenced_per_source": parent_count,
-            "sources_per_referenced": "0..1" if unique_fk else "0..N"}
+    return {
+        "referenced_per_source": parent_count,
+        "sources_per_referenced": "0..1" if unique_fk else "0..N",
+    }
 
 
 def sql_data_type(column: dict[str, Any]) -> str:
@@ -199,8 +222,22 @@ def sql_data_type(column: dict[str, Any]) -> str:
         if column.get("scale") is not None:
             params += f",{column['scale']}"
         return f"{dtype}({params})"
-    if base in {"char", "varchar", "nchar", "nvarchar", "character varying",
-                "character", "binary", "varbinary"} and column.get("length") is not None:
+    if (
+        base
+        in {
+            "char",
+            "varchar",
+            "nchar",
+            "nvarchar",
+            "character varying",
+            "character",
+            "binary",
+            "varbinary",
+            "varchar2",
+            "nvarchar2",
+        }
+        and column.get("length") is not None
+    ):
         return f"{dtype}({column['length']})"
     return dtype
 
@@ -309,7 +346,9 @@ def compute_erd_fingerprint(
         "scope": project_erd_scope(ir, erd_entry),
         "brand_profile": brand_profile if brand_profile is not None else ir.get("brand_profile"),
         "layout_config": layout_config if layout_config is not None else ir.get("layout_config"),
-        "renderer_version": renderer_version,
+        "renderer_version": renderer_version
+        or erd_entry.get("renderer_version")
+        or (ir.get("layout_config") or {}).get("renderer_version"),
     }
     return compute_content_hash(payload)
 
@@ -324,7 +363,7 @@ def resolve_workspace_path(
     drive/root-anchored paths are preserved as-is. Callers must still verify
     boundary containment via `is_safe_workspace_path` before reading or writing.
     """
-    candidate = Path(str(raw_path))
+    candidate = Path(str(raw_path).replace("\\", "/"))
     if (
         workspace_root is not None
         and not candidate.is_absolute()
@@ -341,8 +380,7 @@ def is_safe_workspace_path(path: Path, workspace_root: Path | None) -> bool:
     Resolves both paths fully so parent traversals (`..`), symlinks, and
     junctions escaping `workspace_root` are rejected.
     """
-    if workspace_root is None:
-        return True
+    workspace_root = workspace_root or Path.cwd()
     try:
         candidate = resolve_workspace_path(path, workspace_root)
         candidate.resolve().relative_to(Path(workspace_root).resolve())
@@ -384,6 +422,8 @@ def can_reuse_erd_artifact(
         from PIL import Image, UnidentifiedImageError
 
         with Image.open(img_path) as img:
+            if img.width * img.height > 64_000_000:
+                return False, "png_pixel_budget_exceeded"
             img.verify()
         with Image.open(img_path) as img:
             if img.format != "PNG":
@@ -391,7 +431,93 @@ def can_reuse_erd_artifact(
             w, h = img.size
             if w <= 0 or h <= 0:
                 return False, "non_positive_dimensions"
-    except (ImportError, OSError, UnidentifiedImageError, ValueError) as exc:
+    except (
+        ImportError,
+        OSError,
+        UnidentifiedImageError,
+        ValueError,
+        Image.DecompressionBombError,
+    ) as exc:
         return False, f"invalid_png:{exc}"
 
     return True, "reusable"
+
+
+def main() -> None:
+    """Expose maintained helpers without asking users to write Python glue."""
+    import argparse
+    import sys
+
+    import jsonschema
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    content_hash = commands.add_parser("hash")
+    content_hash.add_argument("--input", required=True, type=Path)
+    fingerprints = commands.add_parser("fingerprints")
+    fingerprints.add_argument("--ir", required=True, type=Path)
+    plan = commands.add_parser("plan-erd")
+    plan.add_argument("--ir", required=True, type=Path)
+    plan.add_argument("--previous", type=Path)
+    plan.add_argument("--workspace-root", type=Path, default=Path.cwd())
+    revision = commands.add_parser("revision")
+    revision.add_argument("--mode", required=True, choices=["create", "update"])
+    revision.add_argument("--operation-date", required=True)
+    revision.add_argument("--change", action="append", default=[])
+    revision.add_argument("--old-version")
+    revision.add_argument("--new-version")
+    for command in (content_hash, fingerprints, plan, revision):
+        command.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "hash":
+            result = {"sha256": compute_content_hash(load_json(args.input))}
+        elif args.command == "revision":
+            result = build_revision_entry(
+                mode=args.mode,
+                operation_date=args.operation_date,
+                changes=args.change,
+                old_version=args.old_version,
+                new_version=args.new_version,
+            )
+        else:
+            ir = load_json(args.ir)
+            validate_ir_schema(ir)
+            if args.command == "fingerprints":
+                result = {
+                    d["id"]: compute_erd_fingerprint(ir, d) for d in ir.get("erd_diagrams", [])
+                }
+            else:
+                from scripts.diff_ir import plan_selective_erd_updates
+
+                result = plan_selective_erd_updates(
+                    load_json(args.previous) if args.previous else None,
+                    ir,
+                    workspace_root=args.workspace_root,
+                )
+        if args.output:
+            save_json(result, args.output)
+        else:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        jsonschema.ValidationError,
+        jsonschema.SchemaError,
+    ) as exc:
+        print(
+            json.dumps({"error": "IR-HELPER", "message": str(exc)}, ensure_ascii=False),
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8")
+    main()
