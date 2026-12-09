@@ -11,7 +11,7 @@ Agent Skill theo kiến trúc **AI suy luận kết hợp Python kiểm chứng 
 | Tài liệu | Nội dung chính |
 | :--- | :--- |
 | **[Hướng dẫn sử dụng (USER_GUIDE.md)](docs/USER_GUIDE.md)** | Cài đặt chi tiết, chuẩn bị file Excel/Word, câu lệnh mẫu cho Create & Update Mode, cách tương tác khi AI hỏi xác nhận và xử lý sự cố (FAQ). |
-| **[Nguyên lý hoạt động (ARCHITECTURE.md)](docs/ARCHITECTURE.md)** | Kiến trúc AI + Python, hợp đồng Design IR v1.1.0, vai trò 5 script, cơ chế bảo vệ dữ liệu BA, Update Mode an toàn, ERD Fingerprint và 7 cổng kiểm định `ready_for_review`. |
+| **[Nguyên lý hoạt động (ARCHITECTURE.md)](docs/ARCHITECTURE.md)** | Kiến trúc AI + Python, hợp đồng Design IR v1.1.0, vai trò 6 script, cơ chế bảo vệ dữ liệu BA, Update Mode an toàn, ERD Fingerprint và 7 cổng kiểm định `ready_for_review`. |
 | **[Hợp đồng đầu ra (output-contract.md)](references/output-contract.md)** | Bộ quy ước chuẩn về phạm vi Phần 2, trình bày bảng, PK/FK/Nullable/Unique, lịch sử thay đổi và điều kiện bàn giao. |
 
 ---
@@ -21,7 +21,7 @@ Agent Skill theo kiến trúc **AI suy luận kết hợp Python kiểm chứng 
 Skill **không code cứng tên sheet Excel hay vị trí đoạn văn Word**. Thay vào đó, mọi công việc được tách thành 2 lớp phối hợp qua chuẩn trung gian **Design IR (`1.1.0`)**:
 
 - **AI Agent (Lớp suy luận nghiệp vụ):** Hiểu ngữ nghĩa bảng/cột, chuẩn hóa 1NF–3NF, xác định PK/FK/Unique, đề xuất độ dài còn thiếu và Index/Partition có lý do, vẽ 1 sơ đồ ERD tổng thể theo màu của template Word, lập bản đồ ánh xạ động vào template và trực tiếp kiểm tra hình ảnh từng trang DOCX.
-- **5 Python Scripts (Lớp xử lý & kiểm chứng tất định):** Trích xuất nguyên vẹn Excel (không chạy macro, không tự tính công thức), kiểm tra cấu trúc IR & bảo vệ dữ liệu gốc của BA, so sánh diff an toàn khi cập nhật, kiểm tra ảnh/fingerprint ERD, điền vào **bản sao** của template Word (không bao giờ sửa file gốc) và đối chiếu ngược độc lập giữa IR và file `.docx` đầu ra.
+- **6 Python Scripts (Lớp xử lý & kiểm chứng tất định):** Tự chuẩn bị môi trường Python, trích xuất nguyên vẹn Excel (không chạy macro, không tự tính công thức), kiểm tra cấu trúc IR & bảo vệ dữ liệu gốc của BA, so sánh diff an toàn khi cập nhật, kiểm tra ảnh/fingerprint ERD, điền vào **bản sao** của template Word (không bao giờ sửa file gốc) và đối chiếu ngược độc lập giữa IR và file `.docx` đầu ra.
 
 ![Kiến trúc 2 lớp của Skill Database Design](docs/images/architecture-overview.png)
 
@@ -120,7 +120,7 @@ python -m ruff check .
 python -m pytest -q
 ```
 
-- **Bộ test tự động:** 130 test bao phủ Create/Update Mode, cấu trúc OOXML, bảo toàn dữ liệu BA, độ tươi/an toàn đường dẫn/giới hạn 64MP của ERD, và cơ chế bảo vệ của installer. Workflow CI ([.github/workflows/tests.yml](.github/workflows/tests.yml)) cấu hình chạy trên Windows, Ubuntu, macOS (Python 3.10–3.13).
+- **Bộ test tự động:** 137 test bao phủ Create/Update Mode, cấu trúc OOXML, bảo toàn dữ liệu BA, độ tươi/an toàn đường dẫn/giới hạn 64MP của ERD, và cơ chế bảo vệ của installer. Workflow CI ([.github/workflows/tests.yml](.github/workflows/tests.yml)) cấu hình chạy trên Windows, Ubuntu, macOS (Python 3.10–3.13).
 - **Giới hạn cần lưu ý:**
   - `qa_check.py` chỉ kiểm tra tính nhất quán cấu trúc, **không thay thế** đánh giá chuẩn hóa 3NF hay tối ưu hiệu năng ngữ nghĩa.
   - `parse_input.py` không tự chạy công thức Excel: nếu công thức quan trọng thiếu cached value, cần mở và lưu lại file trong Excel. Chartsheet được bỏ qua kèm cảnh báo.

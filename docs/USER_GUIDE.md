@@ -2,6 +2,8 @@
 
 Tài liệu này hướng dẫn chi tiết cho **người dùng cuối, Dev, SA và Tester** từ lúc cài đặt đến khi chạy thực tế hai chế độ **Tạo mới (Create Mode)** và **Cập nhật (Update Mode)**, đồng thời giải đáp các lỗi thường gặp.
 
+![Quy trình 6 bước tạo mới và cập nhật TKCSDL](images/workflow-6-steps.png)
+
 ---
 
 ## 1. Chuẩn bị trước khi chạy
@@ -10,7 +12,7 @@ Tài liệu này hướng dẫn chi tiết cho **người dùng cuối, Dev, SA 
 
 | Thành phần | Bắt buộc? | Mục đích |
 | :--- | :---: | :--- |
-| **Python 3.10+** | Bắt buộc | Chạy 5 script trích xuất, kiểm tra QA, diff và sinh file `.docx`. |
+| **Python 3.10+** | Bắt buộc | Chạy 6 script chuẩn bị runtime, trích xuất, kiểm tra QA, diff và sinh file `.docx`. |
 | **Agent Host** (Codex, Claude Code, Gemini CLI hoặc Antigravity) | Bắt buộc | Chạy AI Agent để phân tích nghiệp vụ và điều phối quy trình. |
 | **Skill `diagram-design` + Playwright/Chromium** *(hoặc renderer local như Graphviz/Mermaid)* | Khuyến nghị | Vẽ sơ đồ ERD cấp cột và xuất ảnh PNG nhúng vào Word. Nếu thiếu, tài liệu vẫn sinh được ở trạng thái `draft`. |
 | **Microsoft Word hoặc LibreOffice (`soffice`)** | Khuyến nghị | Render toàn bộ trang `.docx` sang PDF/ảnh để Agent kiểm tra trực quan bố cục trước khi nâng trạng thái lên `ready_for_review`. |

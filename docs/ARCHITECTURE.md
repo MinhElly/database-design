@@ -20,7 +20,7 @@ Skill này giải quyết bài toán đó bằng kiến trúc **2 lớp tách b�
   - [references/rules-erd-partition.md](../references/rules-erd-partition.md) — Quy tắc vẽ 1 ERD tổng thể, màu template, fallback renderer và giới hạn pixel.
   - [references/doc-structure.md](../references/doc-structure.md) — Hợp đồng ánh xạ động vào template Word, `build` và `verify`.
   - [references/update-mode.md](../references/update-mode.md) — Tái dựng baseline, bảo vệ phạm vi `input_scope` và quy trình xác nhận thay đổi.
-- **Lớp Tất định (5 script Python trong `scripts/`):** Thực thi các bước trích xuất, kiểm tra, băm hash, so sánh diff và thao tác OOXML với đầu ra hoàn toàn lặp lại được (deterministic).
+- **Lớp Tất định (6 script Python trong `scripts/`):** Thực thi các bước chuẩn bị runtime, trích xuất, kiểm tra, băm hash, so sánh diff và thao tác OOXML với đầu ra hoàn toàn lặp lại được (deterministic).
 
 ---
 
