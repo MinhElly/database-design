@@ -112,3 +112,27 @@ Repository áp dụng mô hình **Portable Skill Directory** (không cài vào `
 - **Bản phân phối runtime (Allowlist 21 file trong `SKILL_FILES`):** `SKILL.md`, `README.md`, `requirements.txt`, `install_skill.py`, 3 file trong `assets/`, 7 file trong `references/`, và 7 file trong `scripts/` (gồm `ensure_runtime.py`).
 - **Cài 1 lệnh qua `npx skills`:** Hỗ trợ cài trực tiếp từ GitHub cho từng Agent (`-a codex`, `-a claude-code`, `-a antigravity`, `-a antigravity-cli`, `-a gemini-cli`, `-a cursor`, `-a github-copilot`, `-a '*'`...).
 - **Cài offline qua `install_skill.py`:** Dùng cho máy không có Node.js; marker `.agents/skills/.database-design-install.json` lưu SHA-256 của cả 21 file và chế độ Claude (`link` hoặc `copy`), từ chối ghi đè chỉnh sửa cục bộ hoặc link thoát ngoài dự án.
+
+---
+
+## 5. Giới hạn & Khuyết điểm hiện tại (Internal Pilot)
+
+Các điểm hạn chế đã được xác định qua quá trình kiểm thử và rà soát kỹ thuật (audit), để đội ngũ Dev/SA và người bảo trì nắm rõ phạm vi thực tế của bản `v1.0.0-rc.1`:
+
+### 5.1. Phụ thuộc công cụ ngoài cho ERD và soi trực quan DOCX
+- **Chưa có renderer ERD tất định đóng gói sẵn:** Skill ưu tiên `diagram-design` (+ Playwright/Chromium) và cho phép fallback sang renderer local, nhưng chưa tích hợp sẵn script sinh SVG/PNG trực tiếp từ Design IR. Trên máy không cài `diagram-design`, Agent phải tự dựng mã vẽ hoặc để `[ERD pending]` (trạng thái `draft`).
+- **Chưa có helper render `.docx` → PNG đa nền tảng:** Để vượt qua cổng `document_review` (lên `ready_for_review`), máy vẫn cần Microsoft Word hoặc LibreOffice kèm công cụ chuyển PDF sang ảnh; `python-docx` không tự tính lại số trang/TOC.
+- **Auto-bootstrap lần đầu cần mạng:** `scripts/ensure_runtime.py` tự tải 4 thư viện từ PyPI khi chưa có sẵn. Trong môi trường hoàn toàn offline hoặc Agent sandbox chặn mạng, cần cài thủ công từ mirror nội bộ; ngoài ra chưa có cơ chế file-lock khi nhiều tiến trình chạy bootstrap song song vào cùng thư mục cache venv.
+
+### 5.2. Hạn chế trong Update Mode & xử lý OOXML
+- **Thiếu thao tác thêm/xóa cả khối bảng trên DOCX nhiều bảng:** Update Mode bắt buộc điền trên bản sao của file `.docx` cũ (`--template` = `--previous-docx`) để bảo toàn nội dung viết tay. Tuy nhiên `build_docx.py` mới có `remove_paragraph`, `remove_table_row`, `populate_table_rows` và `repeat_block` (luôn xóa prototype), **chưa có `remove_table` / `remove_block` hay chế độ nối thêm block bảng mới** — nên phù hợp nhất khi sửa cột/nội dung bảng đã có, chưa thuận tiện khi thêm hoặc xóa hẳn bảng trên tài liệu v1 nhiều bảng.
+- **Không vừa Update vừa đổi template mới:** Do ràng buộc cùng file nền để bảo vệ nội dung thủ công, việc chuyển tài liệu cũ sang một biểu mẫu Word mới hoàn toàn hiện cần chạy lại theo Create Mode.
+- **Cấu trúc OOXML chưa hỗ trợ:** Dòng dữ liệu lặp có gộp ô dọc (`vMerge`), bảng lồng bảng (nested table), SmartArt, Textbox/Shape, Tracked Changes, Word Comments và đối tượng OLE.
+
+### 5.3. Hạn chế về kiểm định tự động & backlog kỹ thuật sau Audit
+- **Phạm vi kiểm tra của Python:** `qa_check.py` chỉ kiểm tra tính nhất quán cấu trúc (không chứng minh được 3NF hay tối ưu hiệu năng thực tế). Các trường rà soát/xác nhận trong JSON (`design_review`, `document_review`, `semantic_review_completed`, `update_context.confirmation`) là cơ chế kỷ luật quy trình gắn với SHA-256 do Agent ghi nhận, không thay thế rà soát trực tiếp của Dev/SA.
+- **Giới hạn chiết xuất Excel (`parse_input.py`):** Không đánh giá công thức hay chạy macro; công thức trả chuỗi rỗng `""` (như `=IF(C10="","",ROW()-...)` trên dòng trống mẫu) bị báo thành thiếu cached value gây nhiễu cảnh báo; chưa trích xuất `defined_names` và Excel `tables`.
+- **Các điểm kỹ thuật cần hoàn thiện ở bản tiếp theo:**
+  - `verify_docx` đang khớp chuỗi chính xác cho tiêu đề cột `Nullable` (`"nullable"`), nên có thể bỏ qua kiểm tra cờ trên template có tiêu đề nhiều dòng (vd. `"Nullable\nN: Not Null"`).
+  - Ràng buộc `UNIQUE` ghép chưa có trường `description` riêng trong `ir.schema.json`, dễ xung đột giữa quy ước viết mô tả nghiệp vụ và kiểm tra `Duy nhất: ...` trong `verify_docx`.
+  - Kiểu `ENUM` chưa được kiểm tra thiếu tập giá trị trong `format_data_type` như `VARCHAR`/`DECIMAL`; `ir.schema.json` chưa khóa `additionalProperties` để bắt lỗi gõ sai tên key; và `diff_ir.py` đang mặc định gán `confirmation_status: "confirmed"` cho các thay đổi không phải xóa trước khi người dùng duyệt.

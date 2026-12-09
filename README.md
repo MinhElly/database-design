@@ -121,9 +121,11 @@ python -m pytest -q
 ```
 
 - **Bộ test tự động:** 137 test bao phủ Create/Update Mode, cấu trúc OOXML, bảo toàn dữ liệu BA, độ tươi/an toàn đường dẫn/giới hạn 64MP của ERD, và cơ chế bảo vệ của installer. Workflow CI ([.github/workflows/tests.yml](.github/workflows/tests.yml)) cấu hình chạy trên Windows, Ubuntu, macOS (Python 3.10–3.13).
-- **Giới hạn cần lưu ý:**
-  - `qa_check.py` chỉ kiểm tra tính nhất quán cấu trúc, **không thay thế** đánh giá chuẩn hóa 3NF hay tối ưu hiệu năng ngữ nghĩa.
-  - `parse_input.py` không tự chạy công thức Excel: nếu công thức quan trọng thiếu cached value, cần mở và lưu lại file trong Excel. Chartsheet được bỏ qua kèm cảnh báo.
-  - `python-docx` không tự tính lại số trang/Mục lục (đã bật cờ tự động cập nhật khi mở bằng Word).
-  - Tài liệu cũ có Tracked Changes, Word Comments hoặc đối tượng OLE chưa được hỗ trợ cập nhật tự động và sẽ giữ ở trạng thái `draft`.
+- **Giới hạn & khuyết điểm hiện tại cần lưu ý (Internal Pilot):**
+  - **ERD chưa tự chủ 100%:** Skill ưu tiên `diagram-design` (+ Playwright) và chưa đóng gói sẵn script dựng ERD tất định; máy không có vẫn chạy fallback local hoặc xuất bản `draft` (chờ ERD), nhưng tốc độ và độ ổn định hình ảnh phụ thuộc công cụ sẵn có trên máy.
+  - **Soi trang & Mục lục Word:** `python-docx` không tự tính lại số trang/Mục lục (đã bật cờ tự cập nhật khi mở bằng Word), và chưa có script gọn tích hợp để tự render `.docx` → ảnh (cần Word/LibreOffice để đạt `ready_for_review`).
+  - **Update Mode trên tài liệu nhiều bảng:** Hỗ trợ tốt nhất khi sửa cột/mô tả trong các bảng đã có; `build_docx.py` chưa có thao tác thêm khối bảng mới hoặc xóa hẳn cả bảng (`remove_table`/`remove_block`) trên file `.docx` v1 đã bung nhiều bảng, và chưa hỗ trợ vừa Update vừa đổi sang template khác hoàn toàn.
+  - **Cấu trúc Word chưa hỗ trợ tự động:** Gộp ô dọc (`vMerge`) trong dòng dữ liệu lặp, bảng lồng bảng (nested table), SmartArt, Textbox/Shape, Tracked Changes, Word Comments hoặc đối tượng OLE (các tài liệu cũ có tính năng không hỗ trợ sẽ bị giữ ở trạng thái `draft`).
+  - **Đầu vào Excel & QA tự động:** `parse_input.py` không chạy công thức/macro (dữ liệu quan trọng dùng công thức cần Save bằng Excel trước; công thức trả chuỗi rỗng `""` có thể gây cảnh báo cache nhiễu; Chartsheet bị bỏ qua kèm cảnh báo). `qa_check.py` chỉ kiểm tra cấu trúc, **không thay thế** đánh giá 3NF, hiệu năng hay phê duyệt cuối cùng của Dev/SA.
+  - **Môi trường & backlog kỹ thuật:** Auto-bootstrap lần đầu cần truy cập PyPI (máy offline/sandbox chặn mạng cần cài từ mirror nội bộ). Xem chi tiết đầy đủ các điểm hạn chế và hướng khắc phục tại [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#5-giới-hạn--khuyết-điểm-hiện-tại-internal-pilot) và [docs/USER_GUIDE.md](docs/USER_GUIDE.md#6-hạn-chế--điểm-cần-lưu-ý-khi-sử-dụng).
   - Manifest `SKILL.md` tuân theo [Agent Skills Specification](https://agentskills.io/specification) (bao gồm trường `compatibility`), được kiểm định bởi [tests/test_skill_manifest.py](tests/test_skill_manifest.py).

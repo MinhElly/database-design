@@ -182,7 +182,22 @@ Trạng thái này chỉ xuất hiện trong **báo cáo QA / tin nhắn chat** 
 
 ---
 
-## 6. Xử lý sự cố thường gặp (FAQ)
+## 6. Hạn chế & Điểm cần lưu ý khi sử dụng
+
+Để tránh bất ngờ khi áp dụng thử nghiệm trong dự án thực tế, người dùng nên nắm rõ các giới hạn hiện tại của Skill:
+
+| Nhóm hạn chế | Chi tiết thực tế | Cách ứng xử khuyến nghị |
+| :--- | :--- | :--- |
+| **Vẽ sơ đồ ERD** | Chưa tích hợp sẵn script vẽ ERD tất định; ưu tiên `diagram-design` (+ Playwright). Máy không có vẫn không bị lỗi nhưng phụ thuộc renderer local hoặc để `[ERD pending]` ở trạng thái `draft`. | Cài thêm `diagram-design` (hoặc đảm bảo máy có Edge/Chrome/Graphviz) nếu muốn ra ảnh ERD đẹp và ổn định. |
+| **Soi trang & Mục lục Word** | `python-docx` không tự tính lại số trang/TOC; cần Microsoft Word hoặc LibreOffice để soi trực quan đạt `ready_for_review`. | Mở file `.docx` đầu ra bằng Word và chọn **Yes** khi hỏi *Update fields* (hoặc `Ctrl+A` → `F9`). |
+| **Update Mode thêm/xóa bảng** | Rất mạnh khi sửa cột/mô tả/index trên các bảng đã có, nhưng `build_docx.py` chưa có thao tác thêm mới hoặc xóa hẳn cả khối bảng trên tài liệu v1 nhiều bảng, và chưa hỗ trợ vừa Update vừa đổi sang template khác. | Khi cần đổi biểu mẫu hoàn toàn hoặc thay đổi lớn số lượng bảng, chạy lại ở **Create Mode** rồi đối chiếu giữ lại ghi chú thủ công. |
+| **Tính năng Word đặc biệt** | Không tự động xử lý được dòng lặp có gộp ô dọc (`vMerge`), bảng lồng bảng, SmartArt, Textbox, Tracked Changes, Word Comments hoặc đối tượng OLE. | Accept/gỡ Tracked Changes và Comments trước khi chạy Update Mode nếu muốn đạt `ready_for_review`. |
+| **Công thức Excel & Quy ước 7 Phần** | Script không tự tính công thức Excel (dòng công thức trống `=IF(...,"",...)` cũng có thể tạo cảnh báo cache). Quy ước mặc định thiết kế theo khung 7 Phần nội bộ (chỉ viết Phần 2, Phần 3–7 thành `N/A`). | Mở Excel bấm **Save** trước khi chạy nếu có công thức quan trọng. Nếu dùng template khác khung 7 Phần hoặc template tiếng Anh, nêu rõ phạm vi mục cần điền trong prompt. |
+| **Môi trường offline & Vai trò Dev/SA** | Lần chạy đầu tự tải 4 thư viện Python từ PyPI (cần mạng). Kiểm tra tự động chỉ xác nhận nhất quán cấu trúc, không thay thế rà soát nghiệp vụ 3NF/hiệu năng. | Máy offline cài trước `requirements.txt` từ mirror nội bộ; luôn coi Dev/SA là bước duyệt kỹ thuật cuối cùng. |
+
+---
+
+## 7. Xử lý sự cố thường gặp (FAQ)
 
 | Hiện tượng / Thông báo | Nguyên nhân | Cách khắc phục |
 | :--- | :--- | :--- |
