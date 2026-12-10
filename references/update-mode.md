@@ -97,18 +97,24 @@ Safe copy-based update strategy (reusing `scripts/build_docx.py`):
 
 ---
 
-## 7. Revision History & Version Management
+## 7. Revision History, Google Sheets Link & 3-Way Reconciliation
 
+- **Google Sheets input (Viewer access):** When the input is a Google Sheets URL under Viewer-only access, Google Drive's Version History API (`revisions.list`) is unavailable. Run `scripts/fetch_sheet.py` to fetch/ingest the `.xlsx` snapshot, extract any **in-sheet Revision Log tab** rows, and compare against any previously recorded `source_sheet` snapshot hash (`content_sha256`). Always disclose the Viewer limitation honestly; never fabricate Drive revision IDs or timestamps.
+- **3-way reconciliation before writing Bảng Ghi Nhận Thay Đổi:** Run `scripts/fetch_sheet.py reconcile` (or compare programmatically) across:
+  1. **Sheet Revision Log** (rows extracted from the Sheet's changelog tab, plus Drive revisions only when Editor access is actually available).
+  2. **Previous DOCX Revision History** (rows extracted from `prev_doc_structure.json`).
+  3. **Actual Schema Diff** (`scripts/diff_ir.py` between baseline IR and updated IR).
+  Surface any mismatches (e.g., Sheet tab lists newer versions not yet in the previous DOCX, or `diff_ir` found schema changes missing from the Sheet's changelog tab) clearly to the user for confirmation before appending the new row.
 - Preserve all existing revision history rows (using `populate_table_rows` with `preserve_existing_rows: true` when updating a copy of a prior document, or passing the full preserved `revision_history` array when populating from the template).
 - Append one new row for the actual update: `change_location: "Chỉnh sửa"`, `change_type: "M"`, actual operation date in the user's timezone, and a bullet for each concrete change. Example: `Bảng member thêm trường decision_date: ngày quyết định`. Preserve prior rows verbatim. Use confirmed old/new document versions when provided, otherwise `N/A`; never manufacture a version, author or approval.
 - In Create Mode, the initial row is `Tạo mới` for both location and description, type `A`, with origin/old version `N/A` and new version `N/A` when no document version is supplied. Keep the description simply `Tạo mới`, without a version suffix. `build_revision_entry` in `scripts.ir_utils` constructs these values without changing old rows.
-- Keep **document version** (`metadata.version`), **Skill version** (`1.0.0-rc.1`), and **IR schema version** (`1.1.0`) clearly distinct.
+- Keep **document version** (`metadata.version`), **Skill version** (`1.1.0-rc.1`), and **IR schema version** (`1.1.0`) clearly distinct.
 
 ---
 
 ## 8. Selective ERD Regeneration
 
-The updated delivery has one overall `level: 1`, `diagram_type: "db-schema"` ERD with all fields, final designed type bounds, keys and clear cardinality/optionality, and no stubs. Use the Word template's palette and unchanged page geometry. Replace legacy multi-diagram/foldout plans; do not enlarge the page. Reuse must include template palette and layout hashes. The legacy projection/diff helpers remain useful for baseline reconstruction.
+The updated delivery has one overall `level: 1`, `diagram_type: "db-schema"` ERD rendered **only via the installed `diagram-design` skill**, with all fields, exact input/confirmed type bounds (unbounded Sheet types kept bare, e.g., `VARCHAR`), keys and clear cardinality/optionality, and no stubs—plus a regenerated companion editable `.drawio` file (`scripts/export_drawio.py`). Use the Word template's palette and unchanged page geometry. Replace legacy multi-diagram/foldout plans; do not enlarge the page. Reuse must include template palette and layout hashes. The legacy projection/diff helpers remain useful for baseline reconstruction.
 
 Use the deterministic ERD fingerprinting helpers via `scripts.diff_ir.plan_selective_erd_updates(previous_ir, updated_ir, ...)` (which delegates to `project_erd_scope`, `compute_erd_fingerprint`, and `can_reuse_erd_artifact`):
 

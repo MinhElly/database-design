@@ -545,7 +545,11 @@ def _format_pk_summary(table: dict[str, Any]) -> str:
 def _format_fk_summary(table: dict[str, Any]) -> str:
     return "; ".join(
         dict.fromkeys(
-            f"{src} -> {fk['ref_table']}.{ref}"
+            (
+                f"{src} -> {fk['ref_table']}.{ref} [logic - không FK constraint]"
+                if fk.get("logical_only")
+                else f"{src} -> {fk['ref_table']}.{ref}"
+            )
             for fk in extract_table_foreign_keys(table)
             for src, ref in zip(fk["columns"], fk["ref_columns"], strict=True)
         )
@@ -613,17 +617,9 @@ def _format_denorm_summary(table: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
-def _format_triggers_summary(table: dict[str, Any]) -> str:
-    parts: list[str] = []
-    for trig in table.get("triggers") or []:
-        if trig.get("status") != "confirmed" or trig.get("needs_confirmation"):
-            continue
-        name = trig.get("name") or "Trigger"
-        fallback = f"{trig.get('timing', '')} {trig.get('event', '')}".strip()
-        desc = trig.get("description") or fallback
-        if desc:
-            parts.append(f"{name}: {desc}")
-    return "; ".join(parts) or "N/A"
+def _format_triggers_summary(table: dict[str, Any]) -> str:  # noqa: ARG001
+    """Triggers are not inferred in this workflow; always render N/A."""
+    return "N/A"
 
 
 def _resolve_derived(

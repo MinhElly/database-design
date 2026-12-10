@@ -26,6 +26,7 @@ SKILL_FILES = (
     "assets/ir.schema.json",
     "assets/brand-profile.example.json",
     "references/input-schema.md",
+    "references/checklist-standards.md",
     "references/rules-3nf.md",
     "references/rules-performance.md",
     "references/rules-erd-partition.md",
@@ -35,9 +36,11 @@ SKILL_FILES = (
     "scripts/__init__.py",
     "scripts/ensure_runtime.py",
     "scripts/ir_utils.py",
+    "scripts/fetch_sheet.py",
     "scripts/parse_input.py",
     "scripts/qa_check.py",
     "scripts/diff_ir.py",
+    "scripts/export_drawio.py",
     "scripts/build_docx.py",
 )
 
@@ -178,10 +181,12 @@ def install(
             "scripts/ensure_runtime.py",
         }
         legacy_files_v2 = set(SKILL_FILES) - {"scripts/ensure_runtime.py"}
+        legacy_files_v3 = set(SKILL_FILES) - {"references/checklist-standards.md"}
         if previous.get("format") != 1 or previous_files not in (
             set(SKILL_FILES),
             legacy_files_v1,
             legacy_files_v2,
+            legacy_files_v3,
         ):
             raise ValueError("Unrecognized installation marker")
         _owned_snapshot(shared, previous["files"])

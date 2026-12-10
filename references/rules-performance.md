@@ -1,8 +1,8 @@
 # Rules — Context-Aware Performance, Indexing, Partitioning & Naming (`RPERF-*`, `RNAME-*`)
 
-This reference guides **Step 2 (Design)** for physical database design recommendations.
+This reference guides **Step 2 (Design)** for physical database design recommendations alongside the mandatory [Checklist Thiết Kế CSDL](checklist-standards.md).
 
-**Core Principle:** BA input is not expected to specify physical tuning. Types/bounds, nullable and UI filter flags come from input; corrections need confirmation. The designer analyzes keys, constraints, indexes and whether partitioning is warranted. Use supplied facts and reasonable, explicit assumptions about access paths; document rationale and `status: "proposed"` rather than emitting `chưa cấp`. Do not present estimated volumes, retention or business rules as source facts. Reserve `pending_confirmation` for a material ambiguity that the available context cannot resolve.
+**Core Principle:** BA input is not expected to specify physical tuning. Types/bounds, nullable and UI filter flags come from input; corrections need confirmation (`input_adjustment_approval`). The designer analyzes keys, constraints, indexes, soft-delete `status`, audit columns, encryption flags, and whether partitioning is warranted. Use supplied facts and Checklist standards (`standards_profile: "checklist"`, `logical_fk_only: true`) rather than emitting `chưa cấp` for technical choices. Do not present estimated volumes, retention or business rules as source facts. Reserve `pending_confirmation` for a material ambiguity that the available context cannot resolve.
 
 **Responsibility split:**
 - **AI Agent:** Evaluates DBMS capabilities, workload patterns, index selectivity, composite ordering, partitioning rationale, and project naming standards.
@@ -30,8 +30,9 @@ Before finalizing physical design, inspect `ir.target_dbms`, `ir.target_dbms_ver
 
 ### Resolving technical omissions
 
-- For each attribute, consider domain, valid values, Unicode, expected maximum and lifecycle. Preserve supplied bounds; for unbounded BA types (`VARCHAR`, `DECIMAL`), propose missing bounds/precision/scale with `status: "proposed"` and rationale (QA warning `QA-INPUT-BOUND-PROPOSED`, disclosed in chat for Dev/SA review). Avoid one arbitrary length for every string. A correction to an explicitly supplied BA type or bound must be proposed and confirmed, not applied silently.
-- Native UUID, integers, BOOLEAN, DATE/TIMESTAMP and TEXT do not require a fabricated SQL length. The Word and ERD projections use the same final type.
+- **Strict Sheet Fidelity for Field Lengths:** Preserve supplied data types and bounds **verbatim** from the Sheet. **Never infer, guess, or propose missing field lengths, precision, or scale** for unbounded Sheet types (e.g., `VARCHAR`, `DECIMAL` stay bare as `VARCHAR`, `DECIMAL`, with `length: null` / `precision: null` / `scale: null`). Future updates may supply bounds directly on the Sheet. Any change or addition to input type/bounds requires explicit user confirmation (`input_adjustment_approval`), never silent application.
+- Native UUID, integers, BOOLEAN, DATE/TIMESTAMP and TEXT do not require a fabricated SQL length. The Word and ERD projections use the same exact type.
+- **Triggers:** Do not analyze, infer, or propose database triggers; the Trigger slot in TKCSDL is always `N/A`.
 - Design PKs from stable identifiers/candidate keys and FKs from ownership and explicit/semantic relationships; names alone are insufficient. Align FK types with target keys. Avoid redundant UNIQUE/index entries already covered by the PK.
 - Infer index candidates from the BA's searches, filters, lists, joins and ordering. `Filterable=x` is a useful access clue, not an instruction to index every field. State assumed query patterns, consider composite prefixes and write cost, and include only justified candidates.
 - Evaluate partitioning rather than demanding a BA partition specification. Prefer no partition when scale, pruning and lifecycle evidence do not justify it; record partition null and partition_rationale in IR/QA. Propose partitioning only with clearly labelled workload/retention assumptions and DBMS constraint compatibility. Never invent measured row counts or retention commitments.
@@ -47,10 +48,10 @@ If no justified index is proposed or supplied, keep `indexes` empty and leave th
 
 | Rule ID | Check | Context-Aware Guidance |
 | :--- | :--- | :--- |
-| `RPERF-04` | **Foreign Key Indexing (Context-Aware)** | Evaluate FK columns for join performance and parent delete/update locking, **taking DBMS behavior and existing indexes into account**. Do **not** blindly add a standalone index for every FK: check whether the FK is already the leading column of an existing composite index or PK, whether the DBMS auto-indexes FKs (e.g., MySQL InnoDB), and whether the table is write-heavy or tiny. |
-| `RPERF-05` | **Filter, Join & Sort Support** | Recommend single or composite indexes only when supported by concrete query patterns (equality filters, joins, range scans, `ORDER BY`). Avoid creating separate indexes on every low-selectivity filter column (e.g., boolean flags) without partial/filtered index or composite justification. |
-| `RPERF-06` | **Composite Index Column Order** | Order composite columns based on actual access predicates (typically equality predicates first, then range/sort columns), accounting for covering/index-only scan needs and DBMS-specific index types (B-tree, GIN, hash, clustered, filtered/partial). |
-| `RPERF-07` | **Redundant / Overlapping Indexes** | Flag duplicate index definitions and left-prefix redundancies (e.g., `(a)` when non-unique `(a, b)` with the same index type already serves `(a)` lookups), balancing read gains against write/storage overhead. |
+| `RPERF-04` | **Foreign Key Indexing (No Physical FK Constraint)** | Per Checklist #20, do **not** create physical `FOREIGN KEY` constraints in the DB (`logical_only: true` on logical relationship entries); **only index every FK column** (`[ref_table]_id`) with a single-column index `idx_<column_name>` to support joins and lookups. |
+| `RPERF-05` | **Single-Column Filter & Join Indexes** | Recommend single-column indexes (`idx_<column_name>`) only on FK reference columns and high-selectivity filter/join/sort columns. **Do not use composite indexes**, and **do not create indexes on low-cardinality columns** (`BOOLEAN`, `ENUM`, `TINYINT`, `status`, or flag/type columns with few distinct values). |
+| `RPERF-06` | **No Composite Indexes** | Keep every index single-column (`len(columns) == 1`) named `idx_<column_name>` per Checklist #12. Evaluate whether existing filter queries are covered by individual single-column indexes without adding multi-column composites. |
+| `RPERF-07` | **Redundant / Duplicate Indexes** | Flag duplicate index definitions on the same column or redundant indexes already covered by the PK (`id`) or a single-column `UNIQUE` constraint. |
 
 ---
 
@@ -60,16 +61,18 @@ If no justified index is proposed or supplied, keep `indexes` empty and leave th
 
 | Rule ID | Check | Context-Aware Guidance |
 | :--- | :--- | :--- |
-| `RPERF-08` | **Justified Partitioning & Retention** | Evaluate volume/growth, pruning queries, lifecycle/retention and DBMS constraints. Choose no partition with rationale when benefits are not established. If proposing partitions under estimated workload, explicitly label assumptions and document `reason`, key/unique compatibility and any unresolved retention policy. Missing BA tuning input is not automatically a blocker; ask only when an actual lifecycle/business decision is needed. |
+| `RPERF-08` | **Justified Partitioning & Retention** | Tables with strong time-based growth (access logs, data change logs, `*_history`, `*_log`) MUST use **year or month range partitioning** (e.g. `RANGE` on `created_date`) per Checklist #17. For low-volume master/config tables where pruning benefits are not established, set `partition: null` with rationale. Explicitly label estimated volume/retention assumptions and verify DBMS constraint compatibility. |
 
 ---
 
-## 5. Naming & Standard Columns (`RNAME-01` .. `RNAME-03`)
+## 5. Naming, Mandatory Columns & Security (`RNAME-01` .. `RNAME-05`)
 
-Apply these as **project-configurable guidelines**, deferring to documented internal standards whenever provided:
+Apply the full rules in [checklist-standards.md](./checklist-standards.md) (`RCHK-*`) unless explicitly overridden by confirmed legacy project standards:
 
 | Rule ID | Check | Guidance |
 | :--- | :--- | :--- |
-| `RNAME-01` | **Identifier Naming Style** | Check consistency with the project's declared naming convention (commonly lowercase `snake_case`, `^[a-z][a-z0-9_]*$`, unless the organization specifies another convention such as Oracle uppercase or legacy prefixes). |
-| `RNAME-02` | **Constraint & Index Naming** | Encourage consistent, predictable prefixes/suffixes (e.g., `pk_<table>`, `fk_<table>_<ref>`, `uq_<table>_<cols>`, `idx_<table>_<cols>`) aligned with the organization's naming standard and DBMS identifier length limits. |
-| `RNAME-03` | **Audit & Soft-Delete Columns** | Check whether operational tables consistently apply the project's declared audit (`created_at`, `created_by`, `updated_at`, `updated_by`) or soft-delete policy. Treat as advisory unless mandated by project standards. |
+| `RNAME-01` | **Identifier Naming Style & Length** | English lowercase `snake_case` (`^[a-z][a-z0-9_]*$`), **≤ 30 characters**, no SQL keywords (`ORDER`, `GROUP`, `SELECT`, `FROM`, `WHERE`, `JOIN`, `INDEX`, `KEY`, `TABLE`, `DATABASE`, `USER`, `ROLE`, `GRANT`, `EXPLAIN`, `DESCRIBE`), no vague words (`data`, `info`, `temp`), no obscure abbreviations, singular table names (`user_account`), alphabetical junction tables (`[table1]_[table2]`), no table-name prefix on own non-FK columns (`name` not `document_name`). |
+| `RNAME-02` | **Constraint, Key & Index Naming** | PK column `id` (`UUID`), PK constraint `pk_<table>_<col>` (e.g. `pk_user_id`), logical FK `fk_<table>_<col>` (`[ref_table]_id`), single-column index `idx_<col>`. |
+| `RNAME-03` | **Boolean, Date/Time, Status & Amount Naming** | Booleans use adjectives/participles/nouns without `is_`/`can_`/`has_` (`runnable`, `subscribed`, `union_member`). Dates use `[desc]_date` (`DATE`), datetimes use `[desc]_at` (`DATETIME`, except audit `created_date`/`last_modified_date`). Status uses `status` or `[entity]_status`. Money/quantities use `[desc]_amount` (`DECIMAL(19,4)` for currency/salary; `SMALLINT` for year). |
+| `RNAME-04` | **Mandatory `status` (Soft Delete) & Audit Columns** | Every table MUST have `status` (`ACTIVE`, `DELETED`, ...; soft-delete sets `status = 'DELETED'` instead of `is_deleted`/`deleted` or physical delete) and all 4 audit columns: `created_date DATETIME`, `last_modified_date DATETIME`, `created_by VARCHAR(50)`, `last_modified_by VARCHAR(50)`. |
+| `RNAME-05` | **Sensitive Data Encryption** | Sensitive fields (passwords, tokens, national ID/CCCD/CMND, passport, personal secrets) must be flagged `encrypted: true` with `encryption_note` and never stored plaintext. |

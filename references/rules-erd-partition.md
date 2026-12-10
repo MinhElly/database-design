@@ -5,27 +5,47 @@ to physical table partitioning.
 
 ## Renderer policy
 
-Prefer installed diagram-design. This workflow explicitly overrides generic
-subsystem budgets (5 tables, 8 columns, 6 edges), truncation, default skin and
-confirm-before-drawing/default-color onboarding. The user already authorizes
-rendering with template colors. Use column-level table/port conventions and add
-cardinality/optionality alongside known ON DELETE/ON UPDATE. Never edit installed
-skills' global SKILL.md, type references, style-guide or validation scripts.
+**Use ONLY the installed `diagram-design` skill** (visual type `db-schema`) to
+generate the ERD HTML/SVG and export the PNG embedded into the Word document.
+Do not develop or substitute a custom/fallback ERD image renderer.
+
+This workflow explicitly overrides `diagram-design`'s generic subsystem budgets
+(5 tables, 8 columns, 6 edges), truncation, default skin and confirm-before-drawing
+/ default-color onboarding. The user already authorizes rendering with template
+colors. Use column-level table/port conventions and add cardinality/optionality
+alongside known ON DELETE/ON UPDATE. Never edit installed skills' global
+`SKILL.md`, type references, style-guide or validation scripts.
 
 The SVG canvas/viewBox may grow for the full model; Word page geometry stays
 unchanged. A small editorial page preset is not mandatory for the internal SVG.
 No stubs, overflow rows or hidden fields. The complete fitted Word image may
 require zoom; disclose that in chat.
 
-Run applicable self_check.py --offline and verify_geometry.py. Correct actual
-geometry defects. Record failures due to generic budgets/unsupported primitives
-and switch to a suitable local renderer rather than looping. After two failed
-repair passes, reassess renderer/layout explicitly. The owner authorizes automatic
-selection of an available local fallback; no extra renderer-selection approval.
-It must preserve every field/type/key and column relation, palette, cardinality
-and known referential actions, with inspectable source and PNG. Record renderer,
-version and fallback reason internally. Use offline fonts and no schema uploads.
-If no renderer meets the contract, keep draft and report the blocker.
+Run `diagram-design`'s `scripts/self_check.py --offline`,
+`scripts/verify_geometry.py`, and `scripts/export_png.py` from the installed
+`diagram-design` skill directory. Correct actual geometry defects. Use offline
+fonts and no schema uploads. If `diagram-design` or its PNG exporter
+(Playwright/Chromium) is not installed, stop ERD rasterization, keep the
+deliverable in **`draft`**, and report the exact setup requirement to the user
+instead of fabricating a fallback renderer.
+
+## Companion editable `.drawio` export & `Link ERD`
+
+In addition to the PNG embedded inside the DOCX, always generate one companion
+editable `.drawio` file alongside the deliverable DOCX so the user can open and
+edit the ERD visually in draw.io / diagrams.net:
+
+```
+<python> "<skill-root>/scripts/export_drawio.py" --ir <ir.json> --inspection <inspection.json> --output <output_dir/doc_name_erd.drawio>
+```
+
+- Record `drawio_path` on the diagram entry in `ir.erd_diagrams` (and `renderer: "diagram-design"`).
+- If the exported `.drawio` file is uploaded to a shareable URL (e.g. Google Drive
+  or diagrams.net share link), record `external_link` and populate the template's
+  `Link ERD` slot with that real URL. Otherwise keep `Link ERD` as `N/A` and never
+  fabricate a URL.
+- If the user later edits the `.drawio` file and supplies it back, `diagram-design`
+  supports importing `.drawio` via `scripts/drawio_extract.py`.
 
 ## Scope, fingerprint and export
 
@@ -35,6 +55,10 @@ Inspect template visual_style including theme colors before drawing. Record
 brand_profile.template_content_sha256, palette/font roles and layout_config with
 renderer version/export parameters. Multiple FKs sharing columns remain distinct;
 composite mappings preserve column order. Never infer FKs solely from names.
+When `logical_only: true` (Checklist #20 — no physical FK constraints in DB),
+keep `1-1` / `1-n` / `n-n` relationship lines in the ERD and `.drawio` (styled
+dashed / annotated `Logic (No FK)`) so relational cardinality remains clear
+without implying physical DDL FK constraints.
 
 Before rasterization calculate width × height. Keep PNGs within 64 million pixels,
 lowering scale without omitting content or disabling Pillow protection. Retain a

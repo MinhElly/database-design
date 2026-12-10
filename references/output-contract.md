@@ -4,21 +4,24 @@ This is the single authority for output conventions, confirmed by the skill owne
 Other references describe mechanics, not different policy.
 
 - Audience: Dev/SA performs final technical review; use is an internal pilot.
-- Require standard BA Input CSDL Excel and one standard internal Word template
-  supplied at runtime. Type/bounds, nullable and filter come from input. Preserve
-  originals in input_data_type, input_nullable, input_filter with sources. For
-  unbounded BA types (e.g. `VARCHAR`, `DECIMAL`), the designer may supply
-  missing bounds with `status: "proposed"` and `design_rationale` (surfaces as a
-  QA warning `QA-INPUT-BOUND-PROPOSED` and must be disclosed in chat for Dev/SA
-  review). Changing an explicitly supplied BA type, supplied bound, or explicit
-  `input_nullable` requires user confirmation before applying, recorded in
-  `input_adjustment_approval`. Ask to adjust nullable when incompatible with a
-  selected PK. UI filter meaning is tentative; ask if its interpretation
-  materially changes the design.
+- Require standard BA Input CSDL (Excel `.xlsx`/`.xlsm` or Google Sheets link)
+  and one standard internal Word template supplied at runtime. Type/bounds,
+  nullable and filter come verbatim from input. Preserve originals in
+  `input_data_type`, `input_nullable`, `input_filter` with sources. **Never
+  infer, guess, or propose missing field lengths, precision, or scale** for
+  unbounded Sheet types (e.g. `VARCHAR`, `DECIMAL`): keep the exact type from
+  the Sheet as-is (e.g. `VARCHAR`, never `VARCHAR(255)` or `VARCHAR(chưa cấp)`).
+  Fabricating or changing any input type, bound, or explicit `input_nullable`
+  without explicit user confirmation recorded in `input_adjustment_approval` is
+  a blocking QA error (`QA-INPUT-ADJUSTMENT`). Ask to adjust nullable when
+  incompatible with a selected PK. UI filter meaning is tentative; ask if its
+  interpretation materially changes the design.
 - No default DBMS is selected. Keep null/unknown, do portable analysis, and ask
   when DBMS-dependent choices must be settled. Unknown DBMS keeps delivery draft.
-- Deliver exactly one .docx. Intermediate JSON, reports, HTML/SVG and PNG stay in
-  the internal work directory outside Git; do not deliver companion files.
+- Deliver **one completed `.docx`** plus **one companion editable `.drawio` ERD
+  file** (e.g. `<doc_name>_erd.drawio`) in the output folder so the ERD can be
+  edited independently later. Intermediate JSON, QA reports, and `diagram-design`
+  HTML/SVG/PNG intermediates stay in the internal work directory outside Git.
 - Develop only Part 2. Preserve cover and Part 1 structure without new analysis,
   except align Part 1's overview list for excluded Parts 3–7 (including Part 5)
   to `N/A` so Part 1 matches the document scope. Retain Parts 3–7
@@ -33,27 +36,39 @@ Other references describe mechanics, not different policy.
 - Revision table: create = `Tạo mới` location/description, type A, origin and old
   version N/A; unknown new version N/A. Updates preserve history and append
   `Chỉnh sửa`, type M, one actual change per bullet. Use operation date in the
-  user's timezone. Workbook versions are not automatically document versions.
-- One overall level 1 db-schema ERD with every table/column, final input/confirmed
-  or proposed type bounds, PK/FK and column relationship. Show cardinality,
+  user's timezone. For Google Sheets links, reconcile the Sheet's in-sheet
+  Revision Log tab (and Google Drive revisions only when Editor access exists),
+  the previous DOCX's revision table, and the actual `diff_ir` schema changes
+  before writing the new row; under Viewer-only access, disclose clearly that
+  Google Drive Version History API is inaccessible and never fabricate revision
+  IDs or timestamps. Workbook versions are not automatically document versions.
+- One overall level 1 `db-schema` ERD rendered **only by the installed
+  `diagram-design` skill** (no custom/fallback ERD renderer) with every
+  table/column, exact input/confirmed type bounds (unbounded Sheet types kept
+  bare, e.g. `VARCHAR`), PK/FK and column relationship. Show cardinality,
   optionality and known ON DELETE/ON UPDATE. Use template palette and
-  proportional fit within unchanged page geometry. If the template includes an
-  ERD link field (e.g. `Link ERD: {{erd_link}}`), set it to `N/A`. Keep zoomable
-  internal source and disclose zoom needs. Never crop, omit fields, split
-  diagrams or enlarge the Word page without approval.
+  proportional fit within unchanged page geometry. Export a companion editable
+  `.drawio` file via `scripts/export_drawio.py` alongside the DOCX. If the
+  template includes an ERD link field (e.g. `Link ERD: {{erd_link}}`), populate
+  it with an actual uploaded/shared ERD link when available, otherwise set it to
+  `N/A` (never fabricate a link). Keep zoomable internal source and disclose zoom
+  needs. Never crop, omit fields, split diagrams or enlarge the Word page without
+  approval.
 - Table details: no source citations or assumption paragraphs above tables.
   Keep rationale/traceability internally; explain material assumptions in chat.
 - PK cells: ordered field names only. FK cells: ordered source -> target.column
-  mappings only; no FK means empty. No raw SQL CHECK/UNIQUE or constraint names
+  mappings only (append `[logic - không FK constraint]` when `logical_only: true`
+  per Checklist #20, and ensure every FK column carries `idx_<col>` in Indexes);
+  no FK means empty. No raw SQL CHECK/UNIQUE or constraint names
   beneath tables. Single-column uniqueness uses X; composite rules use concise
   business prose in the existing Constraint location. No redundant UNIQUE for PK.
 - Nullable prints N only for explicit BA required/NOT NULL (input_required true),
   otherwise empty, never Y. Physical nullable follows input/confirmed adjustment.
-  False/unknown Unique stays empty. Native fixed types have no artificial lengths;
-  missing bounds on an unbounded BA type may be proposed with `status: "proposed"`
-  and rationale (QA warning) and disclosed in chat, while altering explicit BA
-  bounds requires confirmed approval.
-- Triggers: confirmed definitions only, otherwise exactly N/A.
+  False/unknown Unique stays empty. Native fixed types have no artificial lengths.
+  Unbounded Sheet types stay bare as supplied (e.g. `VARCHAR`, `DECIMAL`), never
+  filled with guessed bounds or `(chưa cấp)`. Any change or addition to input
+  bounds requires explicit `input_adjustment_approval`.
+- Triggers: do not infer or propose triggers; always output exactly `N/A`.
 - Indexes: justified actual entries only. No entries means retain headers/table
   and clear all data cells including numbering; no explanatory or N/A rows.
 - Before every update, show concrete changes and ask for confirmation, including

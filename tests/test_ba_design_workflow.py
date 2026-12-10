@@ -146,4 +146,9 @@ def test_generated_word_has_blank_fk_and_nullable_and_unchanged_geometry(tmp_pat
     assert "DOCX-RAW-CONSTRAINT-SQL" in {e.code for e in qa.errors}
     ir["tables"][0]["columns"][1].pop("length")
     qa = build_docx.verify_docx(template, ir, mapping, output)
-    assert "DOCX-TYPE-DESIGN-INCOMPLETE" in {e.code for e in qa.errors}
+    # Unbounded VARCHAR from Sheet stays bare 'VARCHAR' (not 'VARCHAR(chưa cấp)').
+    assert "DOCX-TYPE-DESIGN-INCOMPLETE" not in {e.code for e in qa.errors}
+    assert "DOCX-COLUMN-TYPE" in {e.code for e in qa.errors}
+    ir["tables"][0]["columns"][1]["data_type"] = "chưa cấp"
+    qa_missing = build_docx.verify_docx(template, ir, mapping, output)
+    assert "DOCX-TYPE-DESIGN-INCOMPLETE" in {e.code for e in qa_missing.errors}

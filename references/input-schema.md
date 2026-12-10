@@ -4,7 +4,7 @@ This reference guides **Step 1 (Understand)** when extracting Excel workbooks vi
 
 > **Real Workbook Compatibility Notes (Sanitized):** `scripts/parse_input.py` has been verified against a real internal multi-sheet `Input CSDL` workbook without hardcoding its sheet names or layout. Key structural patterns observed (never assumed universal):
 > - **Multi-section overview sheets:** A single overview tab may stack multiple sections vertically (header banner, conventions, revision log, table catalog with internal hyperlinks and dynamic `COUNTA`/`INDIRECT` formulas, and a relationship matrix with cardinality dropdowns) starting at an offset column rather than `A1`.
-> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds are normal BA input. Preserve them in `input_data_type`, then propose suitable missing length/precision with `status: "proposed"` and `design_rationale` (surfaces as a `QA-INPUT-BOUND-PROPOSED` warning for Dev/SA review; altering an explicitly supplied BA type or bound still requires user confirmation). Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
+> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds (e.g., `VARCHAR`, `DECIMAL`) are normal BA input. Preserve them **verbatim** in both `input_data_type` and `data_type` with `length: null` / `precision: null` / `scale: null`. **Never infer, guess, or propose missing field lengths or precision/scale**—the Sheet may be updated with bounds later. Keep unbounded types bare (e.g., `VARCHAR`); altering or adding bounds requires explicit user confirmation (`input_adjustment_approval`). Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
 > - **Pre-filled blank template tabs:** A template worksheet for new tables may contain pre-filled row-numbering formulas (`=IF(...,"",ROW()-...)`), so `is_empty` is `false` even though zero business fields are populated. Identify and skip unfilled template tabs by inspecting their content, never by `is_empty` alone.
 > - **Inline prose keys:** Primary/foreign/unique semantics may appear inside business description text or a separate relationship matrix rather than a dedicated `Key` column.
 
@@ -23,9 +23,19 @@ No separate JSON Schema file is maintained for Raw Input JSON because `scripts/p
 
 ---
 
-## 2. Raw Input JSON Contract (`scripts/parse_input.py`)
+## 2. Raw Input JSON Contract (`scripts/parse_input.py`) & Google Sheets Input (`scripts/fetch_sheet.py`)
 
-Run deterministic extraction first:
+When the input is a **Google Sheets link** (`https://docs.google.com/spreadsheets/d/<file_id>/...`), fetch a deterministic `.xlsx` snapshot and extract any in-sheet Revision Log metadata first:
+
+```bash
+<python-interpreter> "<skill-root>/scripts/fetch_sheet.py" fetch --url "<google_sheet_url>" --output-dir <work_dir/sheet> --json
+```
+
+If the link requires authenticated browser/plugin export (e.g., via `gdrive`/`gsheets` plugin), save the exported `.xlsx` into `<work_dir/sheet>` and pass `--snapshot <exported.xlsx>` to `fetch_sheet.py` so provenance (`file_id`, `url`, `content_sha256`, `access_level: "viewer"`) and any in-sheet Revision Log rows are recorded deterministically.
+
+> **Viewer-Only Permission Note:** Under **Viewer** access, Google Drive's Version History API (`revisions.list`) is blocked by Google. Never fabricate Drive revision IDs or timestamps. Instead, disclose the Viewer limitation and reconcile changes using: (1) any in-sheet Revision Log tab, (2) saved local snapshot hashes, (3) the previous DOCX's revision history table, and (4) `scripts/diff_ir.py`.
+
+Then run deterministic Excel extraction:
 
 ```bash
 <python-interpreter> "<skill-root>/scripts/parse_input.py" --input <workbook.xlsx> --output <raw_input.json>
@@ -160,7 +170,7 @@ Set the `status` field on tables, columns, constraints, indexes, partitions, tri
 
 **Do not fabricate business facts. Do perform technical design.** Preserve source values separately and select defensible technical parameters under the requested design scope. There is no default DBMS: retain null/unknown and ask when needed. Preserve input type/nullable/filter and require confirmation for corrections; keep rationale in design_rationale. Estimated workloads must be labelled assumptions, never reported as measurements. Ask only when a business ambiguity or compatibility requirement cannot be safely resolved from context.
 
-Use `chưa cấp` for unknown organizational metadata, not as a substitute for a technical choice. Display final designed SQL bounds using the shared formatter; no artificial storage-length marker for native/fixed types. Nullable is N only for `input_required: true`, otherwise empty. An absent FK and false/unknown Unique are empty. Keep traceability in `sources`/QA and report the input files in chat, not at the start of every table. The change-log operation date can use the actual execution date in the user's timezone; it is not a sign-off date.
+Use `chưa cấp` for unknown organizational metadata, not as a substitute for a technical choice. Display exact input/confirmed SQL types using the shared formatter: unbounded Sheet types stay bare (e.g., `VARCHAR`, never `VARCHAR(chưa cấp)` or guessed `VARCHAR(255)`), and native/fixed types have no artificial storage-length marker. Nullable is N only for `input_required: true`, otherwise empty. An absent FK and false/unknown Unique are empty. Triggers are never inferred and always render as `N/A`. Keep traceability in `sources`/QA and report the input files in chat, not at the start of every table. The change-log operation date can use the actual execution date in the user's timezone; it is not a sign-off date.
 
 ### 3.5. Preserve Source Traceability in Design IR
 
@@ -191,5 +201,5 @@ When information is missing, duplicated, or conflicting across sheets or mockups
 2. Record a structured item in `ir.findings` referencing all conflicting `sources` locations.
 3. Explicitly assess and state whether the uncertainty is:
    - **Blocking logical design** (e.g., contradictory entity ownership, missing column types/meanings that prevent modeling, unresolvable FK target).
-   - **Technical design responsibility** (absent PK/FK/index/partition details → propose design with rationale; missing bounds on unbounded BA types → propose with `status: "proposed"` and warning; altering explicit BA type/bounds/nullable → obtain confirmation; unknown DBMS → ask when needed). A real deployment compatibility conflict can block finalization; ordinary BA omissions do not.
+   - **Technical design responsibility** (absent PK/FK/index/partition details → propose design with rationale; missing bounds on unbounded Sheet types → keep exact bare type from Sheet, **never** guess or propose lengths; altering any Sheet type/bounds/nullable → obtain explicit confirmation; triggers → do not infer, always `N/A`; unknown DBMS → ask when needed). A real deployment compatibility conflict can block finalization; ordinary BA omissions do not.
    - **Non-blocking / advisory** (e.g., minor description mismatch between catalog and detail sheet → adopt the more specific source as working value and flag for stakeholder confirmation).

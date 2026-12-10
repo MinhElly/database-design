@@ -16,7 +16,8 @@ from scripts import build_docx, diff_ir, ir_utils, qa_check
     [
         ({"data_type": "VARCHAR(100)"}, "VARCHAR(100)"),
         ({"data_type": "NVARCHAR", "length": 200}, "NVARCHAR(200)"),
-        ({"data_type": "VARCHAR"}, "VARCHAR(chưa cấp)"),
+        ({"data_type": "VARCHAR"}, "VARCHAR"),
+        ({"data_type": "DECIMAL"}, "DECIMAL"),
         ({"data_type": "DECIMAL", "precision": 18, "scale": 2}, "DECIMAL(18,2)"),
         ({"data_type": "DECIMAL", "precision": 18}, "DECIMAL(18)"),
         ({"data_type": "BIGINT"}, "BIGINT"),
@@ -24,7 +25,7 @@ from scripts import build_docx, diff_ir, ir_utils, qa_check
         ({"data_type": "TEXT"}, "TEXT"),
         ({"data_type": "UUID"}, "UUID"),
         ({"data_type": "BOOLEAN"}, "BOOLEAN"),
-        ({"data_type": "VARCHAR", "length": 254, "status": "proposed"}, "VARCHAR(254)"),
+        ({"data_type": "VARCHAR", "length": 254, "status": "confirmed"}, "VARCHAR(254)"),
     ],
 )
 def test_types_preserve_supplied_bounds_without_inventing_sizes(
@@ -74,7 +75,7 @@ def test_overview_projects_every_field_and_invalidates_on_non_key_type_change() 
     }
 
 
-def test_concise_composite_fk_and_confirmed_trigger_only() -> None:
+def test_concise_composite_fk_and_trigger_always_na() -> None:
     table = {
         "constraints": {
             "primary_key": {"name": "pk_order", "columns": ["tenant_id", "order_id"]},
@@ -94,10 +95,9 @@ def test_concise_composite_fk_and_confirmed_trigger_only() -> None:
         {"name": "pending", "status": "pending_confirmation", "description": "Unsettled"},
         {"name": "unknown", "description": "No evidence of confirmation"},
         {"name": "incomplete", "status": "confirmed"},
+        {"name": "trg_audit", "status": "confirmed", "description": "Audit"},
     ]
     assert build_docx._format_triggers_summary(table) == "N/A"
-    table["triggers"].append({"name": "trg_audit", "status": "confirmed", "description": "Audit"})
-    assert build_docx._format_triggers_summary(table) == "trg_audit: Audit"
 
 
 def test_composite_unique_does_not_mark_members_individually_unique() -> None:

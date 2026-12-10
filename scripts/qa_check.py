@@ -14,6 +14,7 @@ import argparse
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -57,6 +58,8 @@ _TYPE_ALIASES: dict[str, str] = {
     "smallserial": "smallint",
     "serial2": "smallint",
     "tinyint": "tinyint",
+    "mediumint": "mediumint",
+    "int3": "mediumint",
     "varchar": "varchar",
     "character varying": "varchar",
     "nvarchar": "nvarchar",
@@ -65,8 +68,12 @@ _TYPE_ALIASES: dict[str, str] = {
     "char": "char",
     "character": "char",
     "nchar": "nchar",
+    "tinytext": "tinytext",
     "text": "text",
+    "mediumtext": "mediumtext",
+    "longtext": "longtext",
     "clob": "text",
+    "enum": "enum",
     "decimal": "decimal",
     "numeric": "decimal",
     "number": "decimal",
@@ -629,7 +636,470 @@ def _validate_fk_reference(
             )
 
 
-def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
+_CHECKLIST_SQL_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "ORDER",
+        "GROUP",
+        "SELECT",
+        "FROM",
+        "WHERE",
+        "JOIN",
+        "INDEX",
+        "KEY",
+        "TABLE",
+        "DATABASE",
+        "USER",
+        "ROLE",
+        "GRANT",
+        "EXPLAIN",
+        "DESCRIBE",
+    }
+)
+_CHECKLIST_VAGUE_WORDS: frozenset[str] = frozenset({"data", "info", "temp"})
+_CHECKLIST_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_CHECKLIST_LOW_CARD_TYPES: frozenset[str] = frozenset({"boolean", "enum", "tinyint"})
+_CHECKLIST_MONEY_HINTS: tuple[str, ...] = (
+    "salary",
+    "income",
+    "price",
+    "fee",
+    "tax",
+    "discount",
+    "balance",
+    "revenue",
+    "cost",
+    "budget",
+)
+
+
+def _check_checklist_identifier(
+    kind: str,
+    name: str,
+    target: str,
+    issues: list[QAIssue],
+    *,
+    check_keywords_and_vague: bool = True,
+) -> None:
+    if not _CHECKLIST_IDENT_RE.match(name):
+        issues.append(
+            QAIssue(
+                code="RCHK-NAME-FORMAT",
+                severity="error",
+                target=target,
+                message=f"{kind} '{name}' must be lowercase English snake_case starting with a-z.",
+            )
+        )
+    if len(name) > 30:
+        issues.append(
+            QAIssue(
+                code="RCHK-NAME-LENGTH",
+                severity="error",
+                target=target,
+                message=f"{kind} '{name}' exceeds 30 characters ({len(name)}).",
+            )
+        )
+    if check_keywords_and_vague:
+        if name.upper() in _CHECKLIST_SQL_KEYWORDS:
+            issues.append(
+                QAIssue(
+                    code="RCHK-NAME-KEYWORD",
+                    severity="error",
+                    target=target,
+                    message=f"{kind} '{name}' collides with reserved SQL keyword.",
+                )
+            )
+        vague_hits = [tok for tok in name.split("_") if tok in _CHECKLIST_VAGUE_WORDS]
+        if vague_hits:
+            issues.append(
+                QAIssue(
+                    code="RCHK-NAME-VAGUE",
+                    severity="error",
+                    target=target,
+                    message=f"{kind} '{name}' contains vague token(s) {vague_hits}.",
+                )
+            )
+
+
+def evaluate_checklist(ir: dict[str, Any]) -> list[QAIssue]:
+    """Check deterministic rules from references/checklist-standards.md (RCHK-*)."""
+    issues: list[QAIssue] = []
+    logical_fk_only = bool((ir.get("design_context") or {}).get("logical_fk_only", True))
+
+    for table in ir.get("tables", []):
+        tname = str(table.get("name") or "")
+        tkey = table_key(table)
+        _check_checklist_identifier("Table", tname, tkey, issues)
+
+        if not str(table.get("description") or "").strip():
+            issues.append(
+                QAIssue(
+                    code="RCHK-DESCRIPTION",
+                    severity="error",
+                    target=tkey,
+                    message=f"Table '{tkey}' is missing a business description.",
+                )
+            )
+
+        columns = list(table.get("columns") or [])
+        cols_by_name = {c["name"]: c for c in columns if isinstance(c.get("name"), str)}
+        constraints = table.get("constraints") or {}
+        pk_cols = _effective_pk_columns(table)
+        pk_raw = constraints.get("primary_key")
+        pk_obj = pk_raw if isinstance(pk_raw, dict) else None
+
+        if pk_cols != ["id"]:
+            issues.append(
+                QAIssue(
+                    code="RCHK-PK-CONVENTION",
+                    severity="error",
+                    target=tkey,
+                    message=(
+                        f"Primary key on '{tkey}' must be single column 'id' "
+                        f"(found {pk_cols})."
+                    ),
+                )
+            )
+        elif "id" in cols_by_name:
+            id_sql = sql_data_type(cols_by_name["id"])
+            id_base, _ = _normalize_sql_type(id_sql)
+            if id_base != "uuid":
+                issues.append(
+                    QAIssue(
+                        code="RCHK-PK-CONVENTION",
+                        severity="error",
+                        target=f"{tkey}.id",
+                        message=f"Primary key 'id' must have type UUID (found {id_sql}).",
+                    )
+                )
+        if pk_obj and pk_obj.get("name"):
+            pk_name = str(pk_obj["name"])
+            _check_checklist_identifier(
+                "PK constraint", pk_name, tkey, issues, check_keywords_and_vague=False
+            )
+            expected_pk_name = f"pk_{tname}_{pk_cols[0]}" if len(pk_cols) == 1 else f"pk_{tname}"
+            if pk_name != expected_pk_name:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-PK-CONVENTION",
+                        severity="error",
+                        target=tkey,
+                        message=f"PK constraint '{pk_name}' should follow '{expected_pk_name}'.",
+                    )
+                )
+
+        # Mandatory status & soft delete
+        if "status" not in cols_by_name:
+            issues.append(
+                QAIssue(
+                    code="RCHK-TABLE-STATUS",
+                    severity="error",
+                    target=tkey,
+                    message=f"Table '{tkey}' is missing mandatory 'status' column.",
+                )
+            )
+        for legacy_soft_col in ("is_deleted", "deleted"):
+            if legacy_soft_col in cols_by_name:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-TABLE-STATUS",
+                        severity="error",
+                        target=f"{tkey}.{legacy_soft_col}",
+                        message=(
+                            "Soft delete must use 'status = DELETED' instead of "
+                            f"'{legacy_soft_col}'."
+                        ),
+                    )
+                )
+
+        # Mandatory 4 audit columns
+        for audit_col, expected_type in (
+            ("created_date", "DATETIME"),
+            ("last_modified_date", "DATETIME"),
+            ("created_by", "VARCHAR(50)"),
+            ("last_modified_by", "VARCHAR(50)"),
+        ):
+            col_obj = cols_by_name.get(audit_col)
+            if col_obj is None:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-TABLE-AUDIT",
+                        severity="error",
+                        target=f"{tkey}.{audit_col}",
+                        message=f"Table '{tkey}' is missing mandatory audit column '{audit_col}'.",
+                    )
+                )
+                continue
+            actual_type = sql_data_type(col_obj).strip().upper()
+            if actual_type != expected_type:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-TABLE-AUDIT",
+                        severity="error",
+                        target=f"{tkey}.{audit_col}",
+                        message=(
+                            f"Audit column '{audit_col}' must be {expected_type} "
+                            f"(found {actual_type})."
+                        ),
+                    )
+                )
+
+        # Foreign keys & reference columns
+        fk_cols: set[str] = set()
+        for fk_idx, fk in enumerate(constraints.get("foreign_keys") or []):
+            fk_name = fk.get("name")
+            if fk_name:
+                _check_checklist_identifier(
+                    "FK constraint",
+                    str(fk_name),
+                    f"{tkey}.{fk_name}",
+                    issues,
+                    check_keywords_and_vague=False,
+                )
+            if logical_fk_only and fk.get("logical_only") is not True:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-FK-NO-PHYSICAL",
+                        severity="error",
+                        target=f"{tkey}.{fk_name or f'foreign_keys[{fk_idx}]'}",
+                        message=(
+                            "Physical FK constraints are disallowed by Checklist #20; "
+                            "mark 'logical_only: true' and index the FK column instead."
+                        ),
+                    )
+                )
+            for cname in fk.get("columns") or []:
+                fk_cols.add(cname)
+
+        for col in columns:
+            cname = str(col.get("name") or "")
+            ctarget = f"{tkey}.{cname}"
+            _check_checklist_identifier("Column", cname, ctarget, issues)
+
+            if not str(col.get("description") or "").strip():
+                issues.append(
+                    QAIssue(
+                        code="RCHK-DESCRIPTION",
+                        severity="error",
+                        target=ctarget,
+                        message=f"Column '{ctarget}' is missing a business description.",
+                    )
+                )
+
+            if col.get("is_fk") or col.get("fk_ref"):
+                fk_cols.add(cname)
+                fk_ref = col.get("fk_ref") or {}
+                if logical_fk_only and fk_ref and fk_ref.get("logical_only") is not True:
+                    # Also allow if covered by a table-level logical_only FK
+                    covered_logical = any(
+                        fk.get("columns") == [cname] and fk.get("logical_only") is True
+                        for fk in (constraints.get("foreign_keys") or [])
+                    )
+                    if not covered_logical:
+                        issues.append(
+                            QAIssue(
+                                code="RCHK-FK-NO-PHYSICAL",
+                                severity="error",
+                                target=ctarget,
+                                message=(
+                                    "Column fk_ref must carry 'logical_only: true' "
+                                    "(Checklist #20: no physical FK constraints)."
+                                ),
+                            )
+                        )
+
+            raw_sql = sql_data_type(col)
+            base_norm, params = _normalize_sql_type(raw_sql)
+
+            if base_norm == "boolean" and cname.startswith(("is_", "can_", "has_")):
+                issues.append(
+                    QAIssue(
+                        code="RCHK-COL-BOOLEAN-PREFIX",
+                        severity="error",
+                        target=ctarget,
+                        message=f"Boolean column '{cname}' must omit 'is_'/'can_'/'has_' prefix.",
+                    )
+                )
+
+            if base_norm == "timestamp" and cname not in {"created_date", "last_modified_date"}:
+                if cname.endswith("_date") or not cname.endswith("_at"):
+                    issues.append(
+                        QAIssue(
+                            code="RCHK-COL-DATETIME-NAME",
+                            severity="error",
+                            target=ctarget,
+                            message=(
+                                f"DATETIME column '{cname}' should end with '_at' "
+                                "(not '_date')."
+                            ),
+                        )
+                    )
+            elif base_norm == "date" and not cname.endswith("_date"):
+                issues.append(
+                    QAIssue(
+                        code="RCHK-COL-DATETIME-NAME",
+                        severity="error",
+                        target=ctarget,
+                        message=f"DATE column '{cname}' should end with '_date'.",
+                    )
+                )
+
+            if cname not in fk_cols and cname.startswith(f"{tname}_"):
+                issues.append(
+                    QAIssue(
+                        code="RCHK-COL-TABLE-PREFIX",
+                        severity="error",
+                        target=ctarget,
+                        message=(
+                            f"Column '{cname}' should not repeat its own table "
+                            f"prefix '{tname}_'."
+                        ),
+                    )
+                )
+
+            if base_norm in {"char", "varchar", "nchar", "nvarchar"} and not params:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-TYPE-BOUND",
+                        severity="error",
+                        target=ctarget,
+                        message=f"Column '{cname}' ({raw_sql}) must specify an explicit length.",
+                    )
+                )
+            elif base_norm == "decimal":
+                if len(params) < 2:
+                    issues.append(
+                        QAIssue(
+                            code="RCHK-TYPE-BOUND",
+                            severity="error",
+                            target=ctarget,
+                            message=f"DECIMAL column '{cname}' must specify precision and scale.",
+                        )
+                    )
+                elif any(tok in cname for tok in _CHECKLIST_MONEY_HINTS) and params != ("19", "4"):
+                    issues.append(
+                        QAIssue(
+                            code="RCHK-TYPE-BOUND",
+                            severity="error",
+                            target=ctarget,
+                            message=(
+                                f"Monetary column '{cname}' should use DECIMAL(19,4) "
+                                f"(found {raw_sql})."
+                            ),
+                        )
+                    )
+
+            if cname.endswith("_year") and base_norm in {"integer", "bigint", "mediumint"}:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-TYPE-BOUND",
+                        severity="error",
+                        target=ctarget,
+                        message=f"Year column '{cname}' should use SMALLINT (found {raw_sql}).",
+                    )
+                )
+
+        # Indexes
+        seen_single_idx_cols: set[str] = set()
+        for idx in table.get("indexes") or []:
+            idx_name = str(idx.get("name") or "")
+            idx_cols = list(idx.get("columns") or [])
+            _check_checklist_identifier(
+                "Index", idx_name, f"{tkey}.{idx_name}", issues, check_keywords_and_vague=False
+            )
+            if len(idx_cols) > 1:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-INDEX-COMPOSITE",
+                        severity="error",
+                        target=f"{tkey}.{idx_name}",
+                        message=(
+                            f"Composite index '{idx_name}' {idx_cols} violates Checklist #12 "
+                            "(single-column indexes only)."
+                        ),
+                    )
+                )
+            elif len(idx_cols) == 1:
+                icol = idx_cols[0]
+                if idx_name != f"idx_{icol}":
+                    issues.append(
+                        QAIssue(
+                            code="RCHK-INDEX-NAMING",
+                            severity="error",
+                            target=f"{tkey}.{idx_name}",
+                            message=f"Index '{idx_name}' must follow 'idx_{icol}'.",
+                        )
+                    )
+                if icol in seen_single_idx_cols:
+                    issues.append(
+                        QAIssue(
+                            code="RCHK-INDEX-DUPLICATE",
+                            severity="error",
+                            target=f"{tkey}.{idx_name}",
+                            message=f"Duplicate single-column index on '{tkey}.{icol}'.",
+                        )
+                    )
+                seen_single_idx_cols.add(icol)
+                if icol in cols_by_name:
+                    ibase, _ = _normalize_sql_type(sql_data_type(cols_by_name[icol]))
+                    if (
+                        ibase in _CHECKLIST_LOW_CARD_TYPES
+                        or icol == "status"
+                        or icol.endswith("_status")
+                    ):
+                        issues.append(
+                            QAIssue(
+                                code="RCHK-INDEX-LOW-CARDINALITY",
+                                severity="error",
+                                target=f"{tkey}.{idx_name}",
+                                message=(
+                                    f"Index '{idx_name}' targets low-cardinality "
+                                    f"column '{icol}'."
+                                ),
+                            )
+                        )
+
+        # Every FK column must have a single-column index idx_<col>
+        for fk_col in sorted(fk_cols):
+            if fk_col not in seen_single_idx_cols:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-FK-INDEX",
+                        severity="error",
+                        target=f"{tkey}.{fk_col}",
+                        message=(
+                            f"FK column '{fk_col}' must have single-column index "
+                            f"'idx_{fk_col}'."
+                        ),
+                    )
+                )
+
+        # Time-growing log/history tables must be partitioned by year/month
+        if tname.endswith(("_history", "_log")) or table.get("is_high_volume"):
+            part = table.get("partition")
+            granularity = (part or {}).get("granularity") if isinstance(part, dict) else None
+            valid_grans = {"yearly", "monthly", "year", "month"}
+            if not isinstance(part, dict) or granularity not in valid_grans:
+                issues.append(
+                    QAIssue(
+                        code="RCHK-PARTITION-HISTORY",
+                        severity="error",
+                        target=tkey,
+                        message=(
+                            f"History/log table '{tkey}' requires yearly or monthly "
+                            "partitioning."
+                        ),
+                    )
+                )
+
+    return issues
+
+
+def evaluate_qa(
+    ir: dict[str, Any],
+    stage: Stage = "design",
+    *,
+    check_checklist: bool = False,
+) -> QAReport:
     """Run deterministic structural QA checks on an IR dictionary.
 
     Args:
@@ -685,22 +1155,29 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                     "Changing input nullable requires user confirmation.",
                 )
             if type_changed and not has_approval:
-                if _is_adding_missing_bounds(input_type, designed_type) and column.get(
-                    "status"
-                ) in {"proposed", "pending_confirmation"}:
-                    report.add_warning(
-                        "QA-INPUT-BOUND-PROPOSED",
+                if _is_adding_missing_bounds(input_type, designed_type):
+                    report.add_error(
+                        "QA-INPUT-BOUND-FABRICATED",
                         target,
-                        f"Proposed missing bounds '{designed_type}' for unbounded input type "
-                        f"'{input_type}'; disclose for Dev/SA review.",
+                        f"Do not infer or fabricate missing bounds '{designed_type}' for "
+                        f"unbounded input type '{input_type}'; preserve the exact Sheet type "
+                        "or obtain explicit user confirmation (input_adjustment_approval).",
                     )
                 else:
                     report.add_error(
                         "QA-INPUT-ADJUSTMENT",
                         target,
-                        "Changing input type/bounds requires user confirmation "
-                        "(unconfirmed missing bounds must use status='proposed').",
+                        "Changing input type/bounds requires explicit user confirmation.",
                     )
+
+        for trig in table.get("triggers") or []:
+            if trig.get("status") in {"inferred", "proposed"} or trig.get("needs_confirmation"):
+                report.add_warning(
+                    "QA-TRIGGER-INFERRED",
+                    table_key(table),
+                    f"Trigger '{trig.get('name') or '<unnamed>'}' should not be inferred or "
+                    "proposed; DOCX trigger output is fixed to N/A.",
+                )
 
     # Surface unknown DBMS explicitly as a warning rather than assuming a default.
     target_dbms = ir.get("target_dbms")
@@ -770,6 +1247,14 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                     "QA-ERD-STUB-NOT-ALLOWED",
                     f"erd.{erd.get('id')}",
                     "All tables must be full definitions in the overall ERD; no stubs.",
+                )
+            renderer = str(erd.get("renderer") or "").strip().lower()
+            if renderer and not renderer.startswith("diagram-design"):
+                report.add_error(
+                    "QA-ERD-RENDERER",
+                    f"erd.{erd.get('id')}",
+                    f"ERD renderer must be 'diagram-design' (found {erd.get('renderer')!r}); "
+                    "custom or fallback ERD renderers are disallowed.",
                 )
     if erd_diagrams:
         report.checked_artifacts.append("erd_metadata")
@@ -851,6 +1336,12 @@ def evaluate_qa(ir: dict[str, Any], stage: Stage = "design") -> QAReport:
                 "Delivery validation requires one overall db-schema ERD covering all tables.",
             )
 
+    profile = (ir.get("design_context") or {}).get("standards_profile")
+    if check_checklist or profile == "checklist":
+        report.checked_artifacts.append("checklist_standards")
+        for issue in evaluate_checklist(ir):
+            report.errors.append(issue)
+
     return report
 
 
@@ -904,6 +1395,15 @@ def evaluate_erd_artifacts(
         erd_id = str(erd.get("id") or "<unknown>")
         target = f"erd.{erd_id}"
 
+        renderer = str(erd.get("renderer") or "").strip().lower()
+        if renderer and not renderer.startswith("diagram-design"):
+            report.add_error(
+                "QA-ERD-RENDERER",
+                target,
+                f"ERD renderer must be 'diagram-design' (found {erd.get('renderer')!r}); "
+                "custom or fallback ERD renderers are disallowed.",
+            )
+
         # Fingerprint staleness check when caller supplies freshly computed fingerprints
         if expected_fingerprints and erd_id in expected_fingerprints:
             recorded = erd.get("content_hash")
@@ -938,6 +1438,46 @@ def evaluate_erd_artifacts(
                     target,
                     f"ERD source spec '{spec_path}' is empty.",
                 )
+
+        # Companion editable .drawio file verification when recorded
+        drawio_raw = erd.get("drawio_path")
+        if drawio_raw:
+            report.checked_artifacts.append("erd_drawio_artifact")
+            drawio_path = resolve_workspace_path(drawio_raw, workspace_root)
+            if not is_safe_workspace_path(drawio_path, workspace_root):
+                report.add_error(
+                    "QA-ERD-PATH-UNSAFE",
+                    target,
+                    f"ERD drawio_path '{drawio_raw}' resolves outside workspace boundary.",
+                )
+            elif not drawio_path.is_file():
+                report.add_error(
+                    "QA-ERD-DRAWIO-MISSING",
+                    target,
+                    f"Companion editable ERD file '{drawio_path}' does not exist.",
+                )
+            elif drawio_path.stat().st_size == 0:
+                report.add_error(
+                    "QA-ERD-DRAWIO-EMPTY",
+                    target,
+                    f"Companion editable ERD file '{drawio_path}' is empty.",
+                )
+            else:
+                try:
+                    root = ET.parse(drawio_path).getroot()
+                    if root.tag != "mxfile":
+                        report.add_error(
+                            "QA-ERD-DRAWIO-INVALID",
+                            target,
+                            f"Companion ERD '{drawio_path.name}' root tag must be 'mxfile', "
+                            f"found '{root.tag}'.",
+                        )
+                except (OSError, ET.ParseError) as exc:
+                    report.add_error(
+                        "QA-ERD-DRAWIO-INVALID",
+                        target,
+                        f"Companion ERD '{drawio_path.name}' is not valid XML: {exc}",
+                    )
 
         # PNG image verification (mandatory for DOCX embedding)
         img_raw = erd.get("image_path")
@@ -1005,9 +1545,14 @@ def evaluate_erd_artifacts(
     return report
 
 
-def run_qa_checks(ir: dict[str, Any], stage: Stage = "design") -> list[str]:
+def run_qa_checks(
+    ir: dict[str, Any],
+    stage: Stage = "design",
+    *,
+    check_checklist: bool = False,
+) -> list[str]:
     """Run deterministic structural QA assertions and return blocking error strings."""
-    report = evaluate_qa(ir, stage=stage)
+    report = evaluate_qa(ir, stage=stage, check_checklist=check_checklist)
     return [err.format_line() for err in report.errors]
 
 
@@ -1028,6 +1573,14 @@ def main() -> None:
         help="Also verify exported ERD spec/PNG artifact existence, format, and dimensions",
     )
     parser.add_argument(
+        "--checklist",
+        action="store_true",
+        help=(
+            "Enforce RCHK-* Checklist thiết kế CSDL rules (naming, UUID PK, status, "
+            "audit, single-col indexes, no physical FKs, partitions)"
+        ),
+    )
+    parser.add_argument(
         "--workspace-root",
         type=Path,
         default=None,
@@ -1046,7 +1599,7 @@ def main() -> None:
     except (OSError, ValueError) as exc:
         print(json.dumps({"error": "QA-INPUT", "message": str(exc)}, ensure_ascii=False))
         sys.exit(1)
-    report = evaluate_qa(ir, stage=args.stage)
+    report = evaluate_qa(ir, stage=args.stage, check_checklist=args.checklist)
     if args.check_erd_artifacts and report.passed:
         art_report = evaluate_erd_artifacts(
             ir, workspace_root=args.workspace_root or args.ir.resolve().parent

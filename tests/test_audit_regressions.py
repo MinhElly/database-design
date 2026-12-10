@@ -182,7 +182,7 @@ def test_input_type_nullable_confirmation_and_pk_conflict():
     assert "QA-SCHEMA" in {e.code for e in qa_check.evaluate_qa(ir).errors}
 
 
-def test_proposed_missing_bounds_warns_while_explicit_changes_block():
+def test_fabricated_missing_bounds_block_and_exact_sheet_types_pass():
     ir = _small_ir()
     ir["tables"][0]["columns"].append(
         {
@@ -198,28 +198,45 @@ def test_proposed_missing_bounds_warns_while_explicit_changes_block():
     code_col = ir["tables"][0]["columns"][1]
     code_col.update(input_data_type="VARCHAR", status="proposed")
 
-    # Adding missing bounds on unbounded BA types with status='proposed' passes with warning.
+    # Adding missing bounds on unbounded Sheet types without user approval MUST block.
     report = qa_check.evaluate_qa(ir)
-    assert report.passed
-    assert {w.code for w in report.warnings} >= {"QA-INPUT-BOUND-PROPOSED"}
-    assert len([w for w in report.warnings if w.code == "QA-INPUT-BOUND-PROPOSED"]) == 2
+    assert not report.passed
+    fabricated_errors = [e for e in report.errors if e.code == "QA-INPUT-BOUND-FABRICATED"]
+    assert len(fabricated_errors) == 2
 
-    # Claiming status='confirmed' without approval for added bounds still blocks.
+    # Claiming status='confirmed' without approval for added bounds also blocks.
     code_col["status"] = "confirmed"
-    assert "QA-INPUT-ADJUSTMENT" in {e.code for e in qa_check.evaluate_qa(ir).errors}
+    assert "QA-INPUT-BOUND-FABRICATED" in {e.code for e in qa_check.evaluate_qa(ir).errors}
 
-    # Changing an explicitly supplied BA bound or base type still blocks even when proposed.
+    # Changing an explicitly supplied Sheet bound or base type blocks as QA-INPUT-ADJUSTMENT.
     code_col.update(input_data_type="VARCHAR(10)", status="proposed")
     assert "QA-INPUT-ADJUSTMENT" in {e.code for e in qa_check.evaluate_qa(ir).errors}
     code_col.update(input_data_type="NVARCHAR", status="proposed")
     assert "QA-INPUT-ADJUSTMENT" in {e.code for e in qa_check.evaluate_qa(ir).errors}
 
-    # Equivalent formatting with whitespace differences is not treated as a change.
-    ir["tables"][0]["columns"][2].update(input_data_type="DECIMAL(18, 2)", status="confirmed")
-    code_col.update(input_data_type="VARCHAR(20)", status="confirmed")
+    # Keeping bare unbounded Sheet types verbatim passes cleanly without warnings.
+    ir["tables"][0]["columns"][2].update(
+        data_type="DECIMAL",
+        precision=None,
+        scale=None,
+        input_data_type="DECIMAL",
+        status="confirmed",
+    )
+    code_col.update(data_type="VARCHAR", length=None, input_data_type="VARCHAR", status="confirmed")
     clean_report = qa_check.evaluate_qa(ir)
     assert clean_report.passed
-    assert "QA-INPUT-BOUND-PROPOSED" not in {w.code for w in clean_report.warnings}
+    assert not any(
+        e.code in {"QA-INPUT-BOUND-FABRICATED", "QA-INPUT-ADJUSTMENT"}
+        for e in clean_report.errors
+    )
+
+    # Explicit user approval still permits an intentional bound adjustment when confirmed.
+    code_col.update(
+        data_type="VARCHAR(20)",
+        input_data_type="VARCHAR",
+        input_adjustment_approval={"approved_by": "SA", "approval_reference": "chat#42"},
+    )
+    assert qa_check.evaluate_qa(ir).passed
 
 
 def test_chartsheet_and_equals_prefixed_text(tmp_path):

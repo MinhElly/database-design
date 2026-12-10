@@ -84,6 +84,8 @@ def extract_table_foreign_keys(table: dict[str, Any]) -> list[dict[str, Any]]:
                 "ref_columns": ref_cols,
                 "on_delete": fk.get("on_delete"),
                 "on_update": fk.get("on_update"),
+                **({"logical_only": True} if fk.get("logical_only") else {}),
+                **({"cardinality": fk["cardinality"]} if fk.get("cardinality") else {}),
             }
         )
 
@@ -106,6 +108,7 @@ def extract_table_foreign_keys(table: dict[str, Any]) -> list[dict[str, Any]]:
                     "ref_columns": [str(fk_ref["column"])],
                     "on_delete": fk_ref.get("on_delete"),
                     "on_update": fk_ref.get("on_update"),
+                    **({"logical_only": True} if fk_ref.get("logical_only") else {}),
                 }
             )
     return fks
@@ -120,34 +123,36 @@ def extract_table_pk_columns(table: dict[str, Any]) -> list[str]:
 
 
 def format_data_type(column: dict[str, Any]) -> str:
-    """Present final designed bounds; native/fixed types need no length annotation."""
+    """Present exact input/confirmed SQL types; keep unbounded Sheet types bare."""
     dtype = str(column.get("data_type") or "chưa cấp").strip()
     if re.search(r"\([^)]*\)", dtype):
         return dtype
     base = dtype.lower()
     precision, scale = column.get("precision"), column.get("scale")
     if base in {"decimal", "numeric", "number"}:
-        if precision is not None and scale is None:
+        if precision is not None and scale is not None:
+            return f"{dtype}({precision},{scale})"
+        if precision is not None:
             return f"{dtype}({precision})"
-        if base == "number" and scale is None:
-            return f"{dtype}({precision})" if precision is not None else dtype
-        p = precision if precision is not None else "chưa cấp"
-        s = scale if scale is not None else "chưa cấp"
-        return f"{dtype}({p},{s})"
+        return dtype
     length = column.get("length")
-    if base in {
-        "char",
-        "varchar",
-        "nchar",
-        "nvarchar",
-        "character varying",
-        "character",
-        "binary",
-        "varbinary",
-        "varchar2",
-        "nvarchar2",
-    }:
-        return f"{dtype}({length if length is not None else 'chưa cấp'})"
+    if (
+        base
+        in {
+            "char",
+            "varchar",
+            "nchar",
+            "nvarchar",
+            "character varying",
+            "character",
+            "binary",
+            "varbinary",
+            "varchar2",
+            "nvarchar2",
+        }
+        and length is not None
+    ):
+        return f"{dtype}({length})"
     return dtype
 
 
@@ -159,6 +164,8 @@ def build_revision_entry(
     old_version: str | None = None,
     new_version: str | None = None,
     change_source: str | None = None,
+    sheet_revision_id: str | None = None,
+    sheet_modified_time: str | None = None,
 ) -> dict[str, str]:
     """Create a row without mutating history or manufacturing a document version.
 
@@ -172,7 +179,7 @@ def build_revision_entry(
     clean_changes = [str(c).strip().lstrip("- ") for c in (changes or []) if str(c).strip()]
     if mode == "update" and not clean_changes:
         raise ValueError("An update revision requires at least one actual change")
-    return {
+    entry: dict[str, str] = {
         "change_date": operation_date,
         "change_location": "Tạo mới" if mode == "create" else "Chỉnh sửa",
         "change_type": "A" if mode == "create" else "M",
@@ -183,6 +190,11 @@ def build_revision_entry(
         else "\n".join(f"- {change}" for change in clean_changes),
         "new_version": new_version or "N/A",
     }
+    if sheet_revision_id:
+        entry["sheet_revision_id"] = sheet_revision_id
+    if sheet_modified_time:
+        entry["sheet_modified_time"] = sheet_modified_time
+    return entry
 
 
 def relationship_multiplicity(table: dict[str, Any], fk: dict[str, Any]) -> dict[str, str]:

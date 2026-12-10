@@ -1,6 +1,6 @@
 # Database Design (TKCSDL) — Agent Skill
 
-Agent Skill theo kiến trúc **AI suy luận kết hợp Python kiểm chứng tất định**, giúp **Developer và Solution Architect (Dev/SA)** thiết kế cơ sở dữ liệu quan hệ từ file Excel **Input CSDL** của BA và tự động tạo mới (**Create Mode**) hoặc cập nhật (**Update Mode**) đúng **1 file tài liệu Thiết kế Cơ sở Dữ liệu (`TKCSDL.docx`)** trên biểu mẫu Word nội bộ chuẩn.
+Agent Skill theo kiến trúc **AI suy luận kết hợp Python kiểm chứng tất định**, giúp **Developer và Solution Architect (Dev/SA)** thiết kế cơ sở dữ liệu quan hệ từ **Input CSDL** (file Excel hoặc link Google Sheets) của BA và tự động tạo mới (**Create Mode**) hoặc cập nhật (**Update Mode**) tài liệu **Thiết kế Cơ sở Dữ liệu (`TKCSDL.docx`)** kèm **1 file ERD riêng (`.drawio`)** để chỉnh sửa độc lập trên biểu mẫu Word nội bộ chuẩn.
 
 > **Bản thử nghiệm nội bộ (Internal Pilot):** Dev/SA vẫn là người rà soát và ký duyệt thiết kế cuối cùng. Tài liệu quy ước gốc nằm tại [references/output-contract.md](references/output-contract.md) và điểm vào của Agent là [SKILL.md](SKILL.md).
 
@@ -20,14 +20,14 @@ Agent Skill theo kiến trúc **AI suy luận kết hợp Python kiểm chứng 
 
 Skill **không code cứng tên sheet Excel hay vị trí đoạn văn Word**. Thay vào đó, mọi công việc được tách thành 2 lớp phối hợp qua chuẩn trung gian **Design IR (`1.1.0`)**:
 
-- **AI Agent (Lớp suy luận nghiệp vụ):** Hiểu ngữ nghĩa bảng/cột, chuẩn hóa 1NF–3NF, xác định PK/FK/Unique, đề xuất độ dài còn thiếu và Index/Partition có lý do, vẽ 1 sơ đồ ERD tổng thể theo màu của template Word, lập bản đồ ánh xạ động vào template và trực tiếp kiểm tra hình ảnh từng trang DOCX.
-- **6 Python Scripts (Lớp xử lý & kiểm chứng tất định):** Tự chuẩn bị môi trường Python, trích xuất nguyên vẹn Excel (không chạy macro, không tự tính công thức), kiểm tra cấu trúc IR & bảo vệ dữ liệu gốc của BA, so sánh diff an toàn khi cập nhật, kiểm tra ảnh/fingerprint ERD, điền vào **bản sao** của template Word (không bao giờ sửa file gốc) và đối chiếu ngược độc lập giữa IR và file `.docx` đầu ra.
+- **AI Agent (Lớp suy luận nghiệp vụ):** Hiểu ngữ nghĩa bảng/cột, chuẩn hóa 1NF–3NF, xác định PK/FK/Unique và Index/Partition có lý do (giữ nguyên 100% kiểu dữ liệu/độ dài từ Sheet, không suy luận Trigger), tích hợp skill `diagram-design` vẽ 1 sơ đồ ERD tổng thể theo màu template Word, lập bản đồ ánh xạ động vào template và kiểm tra trực quan từng trang DOCX.
+- **8 Python Scripts (Lớp xử lý & kiểm chứng tất định):** Tự chuẩn bị môi trường Python, tải/đối chiếu lịch sử thay đổi từ link Google Sheets (quyền Viewer), trích xuất nguyên vẹn Excel (không chạy macro, không tự tính công thức), kiểm tra cấu trúc IR & chặn tự bịa độ dài trường dữ liệu, so sánh diff an toàn khi cập nhật, xuất file `.drawio` chỉnh sửa độc lập, điền vào **bản sao** của template Word và đối chiếu ngược độc lập giữa IR và file `.docx` đầu ra.
 
 ![Kiến trúc 2 lớp của Skill Database Design](docs/images/architecture-overview.png)
 
 ### Quy trình 6 bước thống nhất (Create & Update Mode)
 
-Mọi file trung gian (JSON, diff, mapping, HTML/PNG của ERD, báo cáo QA) đều do Agent tự quản lý trong một thư mục làm việc riêng ngoài Git (`--workspace-root`). Người dùng chỉ đưa file đầu vào và nhận lại **đúng 1 file `.docx`** kèm tóm tắt ngắn gọn trong chat.
+Mọi file trung gian (JSON, diff, mapping, HTML/PNG của ERD, báo cáo QA) đều do Agent tự quản lý trong một thư mục làm việc riêng ngoài Git (`--workspace-root`). Người dùng đưa file Excel hoặc link Google Sheets và nhận lại **1 file `.docx`** kèm **1 file ERD `.drawio` riêng** để chỉnh sửa độc lập cùng tóm tắt ngắn gọn trong chat.
 
 ![Quy trình 6 bước Create Mode và Update Mode](docs/images/workflow-6-steps.png)
 
@@ -61,7 +61,7 @@ Chỉ cần máy có **Node.js (`npx`)** và **Python 3.10+**. **Không cần t�
 > - Thêm **`-g`** vào cuối lệnh để cài **toàn máy** (dùng chung cho mọi dự án); bỏ `-g` để chỉ cài trong thư mục dự án hiện tại.
 > - Thêm **`--copy`** nếu máy Windows bị khóa quyền tạo symlink.
 > - Cập nhật / gỡ chỉ 1 lệnh: `npx skills update database-design` · `npx skills remove database-design`.
-> - **Tùy chọn để đạt `ready_for_review`:** cài thêm `diagram-design` (hoặc renderer ERD local) và Microsoft Word / LibreOffice để soi trực quan từng trang.
+> - **Bắt buộc cho ảnh ERD & tùy chọn để đạt `ready_for_review`:** cài sẵn skill `diagram-design` (+ Playwright/Chromium) để vẽ ảnh ERD nhúng Word (không dùng renderer tự chế) và Microsoft Word / LibreOffice để soi trực quan từng trang.
 
 <details>
 <summary>Cài thủ công / máy nội bộ không có Node.js (dùng <code>install_skill.py</code>)</summary>
@@ -101,10 +101,12 @@ Mở **phiên Agent mới** sau khi cài, rồi yêu cầu trực tiếp bằng 
 
 ## Các quy ước cốt lõi của tài liệu đầu ra
 
-- **Đầu vào bắt buộc tại runtime:** File Excel Input CSDL (`.xlsx`/`.xlsm`) và template Word nội bộ chuẩn (`.docx`). Không phân phối file nội bộ thật trong repo.
-- **Bảo vệ dữ liệu BA:** Giữ nguyên kiểu/bound, `nullable` và cờ `filter` từ Excel. Với kiểu BA chưa ghi độ dài (`VARCHAR`, `DECIMAL`, `ENUM`), AI được phép điền đề xuất (`status: "proposed"`) kèm cảnh báo `QA-INPUT-BOUND-PROPOSED` và công khai trong chat để Dev/SA duyệt. Mọi thay đổi lên kiểu/bound/nullable mà BA đã khai báo rõ đều bắt buộc xin xác nhận trước.
+- **Đầu vào bắt buộc tại runtime:** Input CSDL (file Excel `.xlsx`/`.xlsm` hoặc **link Google Sheets**) và template Word nội bộ chuẩn (`.docx`). Với link Google Sheets quyền **Viewer**, skill tải bản sao `.xlsx`, đọc tab lịch sử trong Sheet (nếu có) và đối chiếu 3 chiều với Bảng Ghi Nhận Thay Đổi của DOCX cũ + `diff_ir` (báo rõ giới hạn không đọc được Google Drive Version History API ở quyền Viewer). Không phân phối file nội bộ thật trong repo.
+- **Tuân thủ tuyệt đối độ dài trường dữ liệu từ Sheet:** Giữ nguyên 100% kiểu dữ liệu/độ dài, `nullable` và cờ `filter` từ Sheet. **Không tự suy luận hay đoán mò độ dài** cho các kiểu chưa ghi độ dài (vd. `VARCHAR` giữ nguyên là `VARCHAR`, không điền `VARCHAR(255)` hay `VARCHAR(chưa cấp)`). Tự thêm hoặc sửa kiểu/bound không có `input_adjustment_approval` sẽ bị chặn lỗi QA (`QA-INPUT-BOUND-FABRICATED` / `QA-INPUT-ADJUSTMENT`).
+- **Trigger:** Không suy luận hay đề xuất trigger; luôn ghi cố định `N/A`.
+- **ERD & File `.drawio` riêng:** Chỉ tích hợp sử dụng skill `diagram-design` có sẵn để vẽ ảnh ERD nhúng DOCX; đồng thời xuất kèm 1 file `.drawio` (`scripts/export_drawio.py`) để chỉnh sửa độc lập sau này. Ô `Link ERD` điền URL chia sẻ thực nếu upload được, không thì để `N/A`.
 - **Không tự chọn DBMS mặc định:** Nếu chưa cung cấp DBMS, giữ `null`/`unknown` và đánh trạng thái `draft` cho đến khi được xác nhận.
-- **Phạm vi tài liệu:** Chỉ phát triển **Phần 2**; các **Phần 3–7** giữ tiêu đề và chuyển thân về `N/A` (đồng bộ dòng Phần 5 ở Phần 1 và ô `Link ERD` thành `N/A`). Không đóng dấu `DRAFT` lên trang bìa; chỉ dùng `chưa cấp` cho metadata tổ chức chưa có.
+- **Phạm vi tài liệu:** Chỉ phát triển **Phần 2**; các **Phần 3–7** giữ tiêu đề và chuyển thân về `N/A` (đồng bộ dòng Phần 5 ở Phần 1 thành `N/A`). Không đóng dấu `DRAFT` lên trang bìa; chỉ dùng `chưa cấp` cho metadata tổ chức chưa có.
 - **An toàn khi Update:** Luôn hiển thị bảng thay đổi cụ thể và xin xác nhận (gắn SHA-256) trước khi áp dụng; đầu vào `partial`/`unknown` tuyệt đối không tự ý xóa bảng/cột vắng mặt; bảo toàn nội dung viết tay và lịch sử phiên bản cũ.
 - **Phân biệt trạng thái:** `draft` và `ready_for_review` chỉ báo trong QA/chat. `ready_for_review` yêu cầu vượt qua đủ 7 cổng kiểm định (bao gồm soi trực quan từng trang) và **không thay thế phê duyệt cuối cùng của Dev/SA**.
 

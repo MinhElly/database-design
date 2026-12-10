@@ -38,6 +38,7 @@
           "type": "string",
           "enum": [
             "excel",
+            "google_sheet",
             "mockup",
             "prev_docx",
             "manual",
@@ -115,6 +116,19 @@
           "items": {
             "type": "string"
           }
+        },
+        "standards_profile": {
+          "type": "string",
+          "enum": [
+            "default",
+            "checklist"
+          ],
+          "description": "Design standard profile ('checklist' enables RCHK-* internal checklist validation)."
+        },
+        "logical_fk_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when tables omit physical FOREIGN KEY constraints and only index FK columns per Checklist #20."
         }
       }
     },
@@ -182,6 +196,65 @@
         "version": {
           "type": "string"
         },
+        "source_sheet": {
+          "type": "object",
+          "description": "Provenance and Viewer-safe snapshot tracking for a Google Sheets input link.",
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "file_id": {
+              "type": "string"
+            },
+            "access_level": {
+              "type": "string",
+              "enum": [
+                "viewer",
+                "editor",
+                "unknown"
+              ]
+            },
+            "fetched_at": {
+              "type": "string"
+            },
+            "content_sha256": {
+              "type": "string"
+            },
+            "revision_source": {
+              "type": "string",
+              "enum": [
+                "drive_api",
+                "sheet_tab",
+                "local_snapshot",
+                "none"
+              ]
+            },
+            "revision_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "modified_time": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "last_modifying_user": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limitations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "signoff": {
           "type": "object",
           "properties": {
@@ -245,6 +318,18 @@
           },
           "new_version": {
             "type": "string"
+          },
+          "sheet_revision_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sheet_modified_time": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -392,7 +477,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Bound from input; missing bounds on an unbounded BA type may be proposed with status='proposed' (QA warning), while changing an explicit BA bound requires confirmation."
+                  "description": "Exact bound from Sheet/input. Never infer, guess, or propose missing bounds; keep null when omitted on the Sheet. Changing an input bound requires explicit user confirmation."
                 },
                 "precision": {
                   "type": [
@@ -459,8 +544,22 @@
                     },
                     "on_update": {
                       "type": "string"
+                    },
+                    "logical_only": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "True when relationship is logical/indexed-only without a physical FK constraint."
                     }
                   }
+                },
+                "encrypted": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "True when sensitive data must be encrypted/hashed at rest (never stored plaintext)."
+                },
+                "encryption_note": {
+                  "type": "string",
+                  "description": "Encryption/masking requirement note for sensitive columns."
                 },
                 "default": {
                   "type": [
@@ -601,6 +700,23 @@
                     },
                     "on_update": {
                       "type": "string"
+                    },
+                    "cardinality": {
+                      "type": "string",
+                      "enum": [
+                        "1-1",
+                        "1-n",
+                        "n-n",
+                        "1:1",
+                        "1:N",
+                        "N:1",
+                        "N:N"
+                      ]
+                    },
+                    "logical_only": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "True when relationship is logical/indexed-only without a physical FK constraint."
                     },
                     "status": {
                       "$ref": "#/$defs/confirmation_status"
@@ -985,6 +1101,21 @@
           },
           "image_path": {
             "type": "string"
+          },
+          "drawio_path": {
+            "type": "string",
+            "description": "Companion editable .drawio file exported alongside the DOCX."
+          },
+          "external_link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Actual shared URL if the editable ERD was uploaded; null/N/A otherwise."
+          },
+          "renderer": {
+            "type": "string",
+            "description": "Renderer identifier; must be diagram-design for ERD rendering."
           },
           "renderer_version": {
             "type": "string"

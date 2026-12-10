@@ -6,13 +6,14 @@ description: >-
   template. Use for this internal Dev/SA workflow, including schema review,
   justified indexes/partitions and one complete ERD.
 compatibility: >-
-  Python 3.10+ (runtime deps auto-bootstrapped via scripts/ensure_runtime.py on
-  first run). Prefer diagram-design for ERDs; an available local renderer may be
-  used as fallback. Word or LibreOffice is needed for page rendering before
-  ready_for_review. Intended for Codex, Claude Code, Gemini CLI, Antigravity and
-  any Agent Skills host on Windows, Linux and macOS.
+  Python 3.10+ (auto-bootstrapped via scripts/ensure_runtime.py). Requires
+  installed diagram-design skill (with Playwright) for ERD PNG rendering;
+  bundles scripts/export_drawio.py (.drawio companion) and
+  scripts/fetch_sheet.py (Viewer-safe Google Sheets input). Word or LibreOffice
+  needed for page review. Supports Codex, Claude Code, Gemini CLI, Antigravity
+  and Agent Skills hosts on Windows/Linux/macOS.
 metadata:
-  version: "1.0.0-rc.1"
+  version: "1.1.0-rc.1"
   ir_schema_version: "1.1.0"
   domain: database-architecture
 ---
@@ -20,17 +21,26 @@ metadata:
 # Database Design (TKCSDL)
 
 Internal pilot for developers and solution architects, who review the final design.
-Deliver **one completed `.docx`**. Manage JSON, mappings, ERD source/PNG, diffs and
-QA internally in a work directory outside Git. Never ask the user to author JSON
-or run scripts. Read [output-contract.md](references/output-contract.md) for the
-single authoritative presentation, input ownership, scope and delivery contract.
+Deliver **one completed `.docx`** plus **one companion editable `.drawio` ERD file**.
+Manage JSON, mappings, ERD HTML/SVG/PNG intermediates, diffs and QA internally in a
+work directory outside Git. Never ask the user to author JSON or run scripts. Read
+[output-contract.md](references/output-contract.md) for the single authoritative
+presentation, input ownership, scope and delivery contract.
 
 ## Preflight and inputs
 
-- Require standard Input CSDL `.xlsx`/`.xlsm` and the standard internal DOCX template
-  at runtime. Optional mockups supplement the workbook. Do not replace missing
-  inputs with generic templates/specs. Real corporate files are not distributed;
-  synthetic fixtures do not prove compatibility with the actual standard template.
+- Require standard Input CSDL (`.xlsx`/`.xlsm` file **or** Google Sheets link) and
+  the standard internal DOCX template at runtime. Optional mockups supplement the
+  workbook. Do not replace missing inputs with generic templates/specs. Real
+  corporate files are not distributed; synthetic fixtures do not prove
+  compatibility with the actual standard template.
+- For a Google Sheets link, run
+  `<python> "<skill-root>/scripts/fetch_sheet.py"` (or ingest the downloaded
+  `.xlsx` snapshot) to save a deterministic `.xlsx` snapshot, extract any
+  in-sheet Revision Log rows, and record `source_sheet` provenance. Under
+  **Viewer-only** access, Google Drive Version History (`revisions.list`) is
+  unavailable; disclose that limitation honestly and reconcile using the in-sheet
+  Revision Log tab, local snapshot hashes, previous DOCX changelog, and `diff_ir`.
 - Update also needs the previous DOCX, updated input and input scope (`full`,
   `partial`, `unknown`). Ask if unclear; absence is never permission to delete.
   Read [update-mode.md](references/update-mode.md).
@@ -52,47 +62,71 @@ single authoritative presentation, input ownership, scope and delivery contract.
 
 ## Understand, design and validate
 
-1. Extract using `parse_input.py --input <input.xlsx> --output <raw.json>` and read
-   [input-schema.md](references/input-schema.md). Preserve input type/bounds,
-   nullable and UI filter flags, with source cells. Missing bounds on an
-   unbounded BA type (`VARCHAR`, `DECIMAL`) may be filled with `status: "proposed"`
-   and rationale (`QA-INPUT-BOUND-PROPOSED` warning, disclosed in chat). Altering
-   an explicitly supplied BA type, bound or nullable requires user confirmation;
-   if a PK conflicts with explicit nullable, ask to adjust nullable. Filter is an
+1. Extract using `parse_input.py --input <input.xlsx> --output <raw.json>` (after
+   fetching a `.xlsx` snapshot via `fetch_sheet.py` when input is a Google Sheets
+   link) and read [input-schema.md](references/input-schema.md). Preserve input
+   type/bounds, nullable and UI filter flags verbatim with source cells. **Never
+   infer, guess, or propose missing field lengths/precision/scale**—keep unbounded
+   Sheet types bare as supplied (e.g., `VARCHAR` stays `VARCHAR`, never
+   `VARCHAR(255)` or `VARCHAR(chưa cấp)`). Altering any input type, bound or
+   nullable requires explicit user confirmation (`input_adjustment_approval`); if
+   a PK conflicts with explicit nullable, ask to adjust nullable. Filter is an
    access clue, not an automatic index.
-2. Read [rules-3nf.md](references/rules-3nf.md) and
-   [rules-performance.md](references/rules-performance.md). Analyze business
-   dependencies, PK/FK, uniqueness, justified indexes and partitioning. Never infer
-   FKs solely from names or claim structural QA proves 3NF. No default DBMS is
-   selected: retain null/unknown and ask when a physical decision depends on it.
-3. Write [Design IR](assets/ir.schema.json). Entity confirmation uses **status**;
-   diff changes use their separate `confirmation_status`. No partition means
-   `partition: null` plus `partition_rationale`, not strategy `not needed`.
+2. Read [rules-3nf.md](references/rules-3nf.md),
+   [rules-performance.md](references/rules-performance.md), and
+   [checklist-standards.md](references/checklist-standards.md). Analyze business
+   dependencies, PK (`id UUID`, `pk_<table>_<col>`), logical FK relationships
+   (indexed only, no physical FK constraints when `logical_fk_only: true`),
+   uniqueness, single-column `idx_<col>` indexes (no composite indexes; no
+   indexes on `BOOLEAN`/`ENUM`/`TINYINT`/`status`), mandatory `status` soft-delete
+   and 4 audit columns (`created_date DATETIME`, `last_modified_date DATETIME`,
+   `created_by VARCHAR(50)`, `last_modified_by VARCHAR(50)`), sensitive data
+   encryption flags, and year/month partitioning for time-growing log/history
+   tables. **Do not infer or propose triggers**; the Trigger field is always
+   `N/A`. Never infer FKs solely from names or claim structural QA proves 3NF.
+   No default DBMS is selected: retain null/unknown and ask when a physical
+   decision depends on it. Apply checklist adjustments that alter explicit BA
+   input types/bounds/nullable only after user confirmation
+   (`input_adjustment_approval`).
+3. Write [Design IR](assets/ir.schema.json) (set
+   `design_context.standards_profile: "checklist"` and
+   `design_context.logical_fk_only: true` when following the standard checklist).
+   Entity confirmation uses **status**; diff changes use their separate
+   `confirmation_status`. No partition means `partition: null` plus
+   `partition_rationale`, not strategy `not needed`.
 4. For updates, reconstruct/validate baseline, design complete proposed IR, then
    run `diff_ir.py`. Show concrete schema/document changes and obtain user
    confirmation before applying any update. Preserve untouched design/manual
    content. Bind confirmation to the previous DOCX and proposed IR hashes.
-5. Run `qa_check.py --ir <ir.json> --stage design --json`; resolve blocking errors
-   and record semantic uncertainties in findings without inventing approvals.
+5. Run `qa_check.py --ir <ir.json> --stage design --checklist --json`; resolve
+   blocking errors and record semantic uncertainties in findings without
+   inventing approvals.
 
 ## Diagram, document and review
 
 1. Read [rules-erd-partition.md](references/rules-erd-partition.md). Produce one
-   complete column-level ERD; prefer diagram-design with this workflow's explicit
-   density/style exceptions. An available local fallback is authorized. Use
-   template colors and unchanged Word geometry; dense content requires zoom,
-   never omitted fields or extra diagrams. Never edit another skill globally.
+   complete column-level ERD **using only the installed `diagram-design` skill**
+   (type `db-schema`) with this workflow's explicit density/style exceptions; do
+   not build or substitute a custom local ERD renderer. Use template colors and
+   unchanged Word geometry; dense content requires zoom, never omitted fields or
+   extra diagrams. Never edit another skill globally. Also export a companion
+   editable `.drawio` file via `scripts/export_drawio.py` so the ERD can be
+   edited independently later (and uploaded to a share link if available).
 2. Use `ir_utils.py fingerprints` / `plan-erd` for current fingerprints/reuse.
-   Record renderer/version, palette, layout and artifact paths. Run
+   Record `renderer: "diagram-design"`, `renderer_version`, palette, layout,
+   `spec_path`, `image_path`, `drawio_path`, and optional `external_link`. Run
    `qa_check.py --ir <ir.json> --stage delivery --check-erd-artifacts --workspace-root <work_dir> --json`.
    Inspect rendered semantic fidelity; valid PNG/geometry alone is insufficient.
 3. Read [doc-structure.md](references/doc-structure.md), map inspected refs, and
    populate a separate DOCX copy using `build_docx.py build`. For updates use the
    previous DOCX as the inspected population base after checking standard-template
-   structure. Missing optional Part 2 locations remain in internal QA.
+   structure. If the template has a `Link ERD` slot, populate it with an actual
+   uploaded/shared ERD URL when available, otherwise `N/A`. Missing optional Part 2
+   locations remain in internal QA.
 4. Render and inspect every page, correct authorized layout defects and run
    `build_docx.py verify`. Record review evidence bound to the exact DOCX hash.
    Without a renderer deliver draft and explain the unchecked layout in chat.
-5. Deliver only the DOCX and concise chat explanation of assumptions, omitted
-   optional content and status. ready_for_review requires automatic, semantic,
-   ERD and rendered-page checks; it is never final Dev/SA sign-off.
+5. Deliver the completed `.docx` and its companion editable `.drawio` ERD file,
+   plus a concise chat explanation of assumptions, Sheet revision reconciliation,
+   omitted optional content and status. ready_for_review requires automatic,
+   semantic, ERD and rendered-page checks; it is never final Dev/SA sign-off.

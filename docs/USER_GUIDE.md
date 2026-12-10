@@ -12,17 +12,18 @@ Tài liệu này hướng dẫn chi tiết cho **người dùng cuối, Dev, SA 
 
 | Thành phần | Bắt buộc? | Mục đích |
 | :--- | :---: | :--- |
-| **Python 3.10+** | Bắt buộc | Chạy 6 script chuẩn bị runtime, trích xuất, kiểm tra QA, diff và sinh file `.docx`. |
+| **Python 3.10+** | Bắt buộc | Chạy 8 script chuẩn bị runtime, tải/đối chiếu Sheet, trích xuất Excel, kiểm tra QA, diff, xuất `.drawio` và sinh file `.docx`. |
 | **Agent Host** (Codex, Claude Code, Gemini CLI hoặc Antigravity) | Bắt buộc | Chạy AI Agent để phân tích nghiệp vụ và điều phối quy trình. |
-| **Skill `diagram-design` + Playwright/Chromium** *(hoặc renderer local như Graphviz/Mermaid)* | Khuyến nghị | Vẽ sơ đồ ERD cấp cột và xuất ảnh PNG nhúng vào Word. Nếu thiếu, tài liệu vẫn sinh được ở trạng thái `draft`. |
+| **Skill `diagram-design` + Playwright/Chromium** | Bắt buộc cho ảnh ERD | Vẽ sơ đồ ERD cấp cột và xuất ảnh PNG nhúng vào Word (không dùng renderer tự chế). File `.drawio` chỉnh sửa độc lập luôn được xuất kèm. |
 | **Microsoft Word hoặc LibreOffice (`soffice`)** | Khuyến nghị | Render toàn bộ trang `.docx` sang PDF/ảnh để Agent kiểm tra trực quan bố cục trước khi nâng trạng thái lên `ready_for_review`. |
 
 ### 1.2. Các file đầu vào cần chuẩn bị
 
 Đặt các file nội bộ vào thư mục `local/` (hoặc thư mục bất kỳ **đã được Git bỏ qua** — tuyệt đối không commit template hay file nghiệp vụ thật lên Git):
 
-1. **File Excel Input CSDL (`.xlsx` / `.xlsm`) — Bắt buộc:**
+1. **Input CSDL (File Excel `.xlsx`/`.xlsm` hoặc link Google Sheets) — Bắt buộc:**
    - Chứa danh mục bảng, mối quan hệ và chi tiết cột (một sheet/bảng hoặc nhiều bảng trên một sheet đều được hỗ trợ).
+   - **Với link Google Sheets (quyền Viewer):** Skill tải bản sao `.xlsx`, đọc tab Lịch sử thay đổi trong Sheet (nếu có) và đối chiếu 3 chiều với Bảng Ghi Nhận Thay Đổi của DOCX cũ + `diff_ir`. Lưu ý: ở quyền Viewer, Google chặn API đọc Version History ẩn của Drive nên mọi thay đổi phiên bản sẽ đối chiếu dựa trên tab lịch sử trong Sheet + snapshot hash + diff thực tế.
    - **Mẹo quan trọng:** Nếu file Excel có công thức động (`COUNTA`, `INDIRECT`, `VLOOKUP`...) dùng cho dữ liệu quan trọng, hãy **mở file bằng Excel rồi nhấn Save (Ctrl+S)** một lần để Excel lưu sẵn giá trị cache (vì script không tự chạy công thức/macro).
 2. **Template Word nội bộ chuẩn (`.docx`) — Bắt buộc:**
    - Cung cấp đúng file biểu mẫu TKCSDL chuẩn của tổ chức.
@@ -129,11 +130,12 @@ Dùng skill database-design để thiết kế CSDL và tạo tài liệu TKCSDL
 ### 3.2. Điều gì sẽ diễn ra trong quá trình chạy?
 
 1. **Agent trích xuất & phân tích:** Đọc Excel + inspect Template Word, bỏ qua các sheet mẫu trống (có ghi chú rõ sheet nào bị bỏ qua).
-2. **Xử lý độ dài kiểu dữ liệu bị thiếu từ BA:**
-   - Nếu Excel BA chỉ ghi `VARCHAR`, `DECIMAL`, `ENUM` (không ghi độ dài), AI sẽ tự đề xuất mức hợp lý (vd. `VARCHAR(100)`, `DECIMAL(18,2)`), gắn cờ `proposed` + cảnh báo QA và **liệt kê đầy đủ trong chat** để bạn/Dev/SA duyệt lại — không làm gián đoạn quá trình sinh file.
-   - Nếu AI thấy cần **sửa lại** một kiểu dữ liệu hoặc cờ `nullable` mà BA đã ghi rõ (vd. đổi `INT` → `BIGINT`, sửa `VARCHAR(20)` → `VARCHAR(50)` hoặc cột PK đang bị đánh `nullable=true`), AI sẽ **dừng lại hỏi bạn xác nhận** trước khi áp dụng.
-3. **Vẽ ERD & điền Word:** Sinh đúng 1 sơ đồ ERD tổng thể theo màu template, nhúng vào Phần 2, đặt `Link ERD` và Phần 3–7 thành `N/A`, xóa các dòng mẫu thừa.
-4. **Kiểm tra trang & bàn giao:** Nếu máy có Word/LibreOffice, Agent xuất PDF/ảnh để soi từng trang, sau đó trả lại **đúng 1 file `.docx`** kèm tóm tắt giả định và câu hỏi mở.
+2. **Tuân thủ độ dài trường dữ liệu trên Sheet & Trigger = `N/A`:**
+   - Nếu trên Sheet chỉ ghi `VARCHAR` hoặc `DECIMAL` (chưa ghi độ dài), AI **giữ nguyên đúng `VARCHAR` / `DECIMAL`** và **tuyệt đối không tự đoán mò độ dài** (vì Sheet có thể được cập nhật bổ sung độ dài về sau).
+   - Nếu AI thấy thực sự cần sửa một kiểu dữ liệu hoặc cờ `nullable` từ Sheet (vd. lệch kiểu FK/PK hoặc cột PK đang `nullable=true`), AI sẽ **dừng lại hỏi bạn xác nhận** trước khi áp dụng.
+   - AI không suy luận trigger; mục Trigger trong tài liệu luôn ghi `N/A`.
+3. **Vẽ ERD bằng `diagram-design` & xuất kèm `.drawio`:** Dùng duy nhất skill `diagram-design` vẽ 1 sơ đồ ERD tổng thể theo màu template để nhúng ảnh PNG vào Phần 2, đồng thời xuất thêm 1 file `.drawio` riêng cùng thư mục để bạn chỉnh sửa độc lập về sau. Nếu upload được lên link chia sẻ thì điền vào ô `Link ERD`, không thì giữ `N/A`. Phần 3–7 đặt về `N/A`, xóa các dòng mẫu thừa.
+4. **Kiểm tra trang & bàn giao:** Nếu máy có Word/LibreOffice, Agent xuất PDF/ảnh để soi từng trang, sau đó bàn giao **file `.docx` + file ERD `.drawio`** kèm tóm tắt giả định và kết quả đối chiếu phiên bản trong chat.
 
 ---
 
