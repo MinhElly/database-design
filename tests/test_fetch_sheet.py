@@ -136,6 +136,7 @@ def test_reconcile_3way_detects_matched_unsynced_and_missing_sheet_log() -> None
         prev_source_sheet={"access_level": "viewer", "content_sha256": "hash_old"},
     )
     assert report["snapshot_changed"] is True
+    assert report["source_sheet_read_only"] is True
     assert len(report["matched_entries"]) == 1
     assert len(report["sheet_entries_not_in_docx"]) == 2
     codes = {d["code"] for d in report["discrepancies"]}
@@ -152,3 +153,88 @@ def test_reconcile_3way_detects_matched_unsynced_and_missing_sheet_log() -> None
     assert "REV-SCHEMA-CHANGED-NO-SHEET-LOG" in {
         d["code"] for d in report_missing_log["discrepancies"]
     }
+
+
+def test_build_revision_entries_from_sheet_unifies_create_and_lists_each_update() -> None:
+    sheet_revs = [
+        {
+            "sheet": "Tổng quan",
+            "row": 4,
+            "version": "V0.1",
+            "date": "2026-12-10",
+            "author": "Quang Minh Nguyễn",
+            "description": "Khởi tạo bảng member",
+        },
+        {
+            "sheet": "Tổng quan",
+            "row": 5,
+            "version": "V0.2",
+            "date": "2026-12-10",
+            "author": "Quang Minh Nguyễn",
+            "description": "Thêm trường decision_date",
+        },
+    ]
+
+    created = fetch_sheet.build_revision_entries_from_sheet(
+        mode="create",
+        operation_date="10/12/2026",
+        sheet_revisions=sheet_revs,
+    )
+    assert len(created) == 2
+    assert created[0]["change_location"] == "Tạo mới"
+    assert created[0]["change_type"] == "A"
+    assert created[0]["old_version"] == "N/A"
+    assert created[0]["new_version"] == "V0.1"
+    assert created[1]["change_location"] == "Chỉnh sửa"
+    assert created[1]["change_type"] == "M"
+    assert created[1]["old_version"] == "V0.1"
+    assert created[1]["new_version"] == "V0.2"
+    assert created[1]["change_desc"] == "- Thêm trường decision_date"
+    assert created[1]["change_source"] == "Quang Minh Nguyễn"
+
+    created_empty = fetch_sheet.build_revision_entries_from_sheet(
+        mode="create",
+        operation_date="10/12/2026",
+        sheet_revisions=[],
+    )
+    assert len(created_empty) == 1
+    assert created_empty[0]["change_desc"] == "Tạo mới"
+    assert created_empty[0]["new_version"] == "N/A"
+
+    prev_docx = [created[0]]
+    sheet_revs_v3 = [
+        *sheet_revs,
+        {
+            "sheet": "Tổng quan",
+            "row": 6,
+            "version": "V0.3",
+            "date": "2026-12-11",
+            "author": "Quang Minh Nguyễn",
+            "description": "Cập nhật độ dài name",
+        },
+    ]
+    updated = fetch_sheet.build_revision_entries_from_sheet(
+        mode="update",
+        operation_date="11/12/2026",
+        sheet_revisions=sheet_revs_v3,
+        prev_docx_revisions=prev_docx,
+    )
+    assert len(updated) == 3
+    assert updated[0] == created[0]
+    assert updated[1]["old_version"] == "V0.1"
+    assert updated[1]["new_version"] == "V0.2"
+    assert updated[2]["old_version"] == "V0.2"
+    assert updated[2]["new_version"] == "V0.3"
+    assert updated[2]["change_desc"] == "- Cập nhật độ dài name"
+
+    fallback = fetch_sheet.build_revision_entries_from_sheet(
+        mode="update",
+        operation_date="12/12/2026",
+        sheet_revisions=[sheet_revs[0]],
+        prev_docx_revisions=prev_docx,
+        fallback_changes=["Bảng member thêm trường status"],
+    )
+    assert len(fallback) == 2
+    assert fallback[1]["old_version"] == "V0.1"
+    assert fallback[1]["new_version"] == "N/A"
+    assert fallback[1]["change_desc"] == "- Bảng member thêm trường status"

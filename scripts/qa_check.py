@@ -1127,6 +1127,9 @@ def evaluate_qa(
 
     report.checked_artifacts.append("ir_structure")
 
+    profile = (ir.get("design_context") or {}).get("standards_profile")
+    checklist_active = bool(check_checklist or profile == "checklist")
+
     for table in ir.get("tables", []):
         for column in table.get("columns", []):
             target = f"{table_key(table)}.{column['name']}"
@@ -1149,13 +1152,28 @@ def evaluate_qa(
                     type_changed = input_type.strip().lower() != designed_type.strip().lower()
 
             if nullable_changed and not has_approval:
-                report.add_error(
-                    "QA-INPUT-ADJUSTMENT",
-                    target,
-                    "Changing input nullable requires user confirmation.",
-                )
+                if checklist_active:
+                    report.add_warning(
+                        "QA-CHECKLIST-INPUT-ADJUSTED",
+                        target,
+                        "Input nullable aligned to Checklist standard "
+                        "(auto-applied without re-asking; summarize for Dev/SA review).",
+                    )
+                else:
+                    report.add_error(
+                        "QA-INPUT-ADJUSTMENT",
+                        target,
+                        "Changing input nullable requires user confirmation.",
+                    )
             if type_changed and not has_approval:
-                if _is_adding_missing_bounds(input_type, designed_type):
+                if checklist_active:
+                    report.add_warning(
+                        "QA-CHECKLIST-INPUT-ADJUSTED",
+                        target,
+                        f"Input type '{input_type}' aligned to '{designed_type}' per Checklist "
+                        "standard (auto-applied without re-asking; summarize for Dev/SA review).",
+                    )
+                elif _is_adding_missing_bounds(input_type, designed_type):
                     report.add_error(
                         "QA-INPUT-BOUND-FABRICATED",
                         target,

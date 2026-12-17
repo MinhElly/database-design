@@ -5,17 +5,22 @@ Other references describe mechanics, not different policy.
 
 - Audience: Dev/SA performs final technical review; use is an internal pilot.
 - Require standard BA Input CSDL (Excel `.xlsx`/`.xlsm` or Google Sheets link)
-  and one standard internal Word template supplied at runtime. Type/bounds,
-  nullable and filter come verbatim from input. Preserve originals in
-  `input_data_type`, `input_nullable`, `input_filter` with sources. **Never
-  infer, guess, or propose missing field lengths, precision, or scale** for
-  unbounded Sheet types (e.g. `VARCHAR`, `DECIMAL`): keep the exact type from
-  the Sheet as-is (e.g. `VARCHAR`, never `VARCHAR(255)` or `VARCHAR(chưa cấp)`).
-  Fabricating or changing any input type, bound, or explicit `input_nullable`
-  without explicit user confirmation recorded in `input_adjustment_approval` is
-  a blocking QA error (`QA-INPUT-ADJUSTMENT`). Ask to adjust nullable when
-  incompatible with a selected PK. UI filter meaning is tentative; ask if its
-  interpretation materially changes the design.
+  and one standard internal Word template supplied at runtime. Always preserve
+  raw BA input in `input_data_type`, `input_nullable`, `input_filter` with
+  sources for traceability. **When designing under the standard internal
+  Checklist (`design_context.standards_profile: "checklist"`), apply all
+  `RCHK-*` Checklist alignments directly without pausing to ask for user
+  confirmation** (naming, PK `id UUID`, `status` + 4 audit columns, logical FK
+  + `idx_<col>`, standard types/bounds such as `SMALLINT` for years,
+  `DECIMAL(19,4)` for money, and right-sized `CHAR`/`VARCHAR` lengths) and
+  summarize the adjustments in the final chat response for Dev/SA review.
+  Outside checklist mode (`standards_profile` not `"checklist"`), keep unbounded
+  Sheet types bare as-is (e.g. `VARCHAR`, never `VARCHAR(255)` or
+  `VARCHAR(chưa cấp)`) and require explicit `input_adjustment_approval` before
+  changing input type, bound, or explicit `input_nullable`
+  (`QA-INPUT-ADJUSTMENT` / `QA-INPUT-BOUND-FABRICATED`). UI filter meaning is
+  tentative; ask only if its interpretation materially changes the business
+  design.
 - No default DBMS is selected. Keep null/unknown, do portable analysis, and ask
   when DBMS-dependent choices must be settled. Unknown DBMS keeps delivery draft.
 - Deliver **one completed `.docx`** plus **one companion editable `.drawio` ERD
@@ -33,15 +38,24 @@ Other references describe mechanics, not different policy.
   without approval.
 - Cover: no draft/watermark/approval labels. Use `chưa cấp` only for unknown
   organizational metadata; never invent people, dates, codes or approvals.
-- Revision table: create = `Tạo mới` location/description, type A, origin and old
-  version N/A; unknown new version N/A. Updates preserve history and append
-  `Chỉnh sửa`, type M, one actual change per bullet. Use operation date in the
-  user's timezone. For Google Sheets links, reconcile the Sheet's in-sheet
-  Revision Log tab (and Google Drive revisions only when Editor access exists),
-  the previous DOCX's revision table, and the actual `diff_ir` schema changes
-  before writing the new row; under Viewer-only access, disclose clearly that
-  Google Drive Version History API is inaccessible and never fabricate revision
-  IDs or timestamps. Workbook versions are not automatically document versions.
+- Revision table: unify with the input Sheet's **Tổng quan / Overview** (or
+  Revision Log) tab when present. In Create mode without in-sheet revision
+  rows: `Tạo mới` location/description, type A, origin and old version N/A;
+  unknown new version N/A. When Create mode has revision rows on **Tổng quan**,
+  record one corresponding row per entry (first row `Tạo mới`, type A, old
+  version N/A, new version from `Tổng quan`; each subsequent row as `Chỉnh sửa`,
+  type M with its corresponding version/date/description). In Update mode:
+  preserve previous DOCX history and append **one corresponding `Chỉnh sửa`
+  (type M) row per unsynced entry** from the **Tổng quan / Overview** (or
+  Revision Log) tab, using operation date in the user's timezone when an entry
+  lacks a date. Always reconcile the Sheet's **Tổng quan / Revision Log** tab
+  (and Google Drive revisions only when Editor access exists), the previous
+  DOCX's revision table, and the actual `diff_ir` schema changes; **never
+  modify or write back to the source Google Sheet even when Editor access
+  exists—always report any discrepancies back to the user.** Under Viewer-only
+  access, disclose clearly that Google Drive Version History API is inaccessible
+  and never fabricate revision IDs or timestamps. Workbook versions are not
+  automatically document versions unless aligned with the **Tổng quan** log.
 - One overall level 1 `db-schema` ERD rendered **only by the installed
   `diagram-design` skill** (no custom/fallback ERD renderer) with every
   table/column, exact input/confirmed type bounds (unbounded Sheet types kept
@@ -63,11 +77,13 @@ Other references describe mechanics, not different policy.
   beneath tables. Single-column uniqueness uses X; composite rules use concise
   business prose in the existing Constraint location. No redundant UNIQUE for PK.
 - Nullable prints N only for explicit BA required/NOT NULL (input_required true),
-  otherwise empty, never Y. Physical nullable follows input/confirmed adjustment.
-  False/unknown Unique stays empty. Native fixed types have no artificial lengths.
-  Unbounded Sheet types stay bare as supplied (e.g. `VARCHAR`, `DECIMAL`), never
-  filled with guessed bounds or `(chưa cấp)`. Any change or addition to input
-  bounds requires explicit `input_adjustment_approval`.
+  otherwise empty, never Y. Physical nullable follows input or Checklist-aligned
+  design. False/unknown Unique stays empty. Native fixed types have no
+  artificial lengths. Under `standards_profile: "checklist"`, right-sized
+  `CHAR`/`VARCHAR` lengths and standard types (`DECIMAL(19,4)`, `SMALLINT`,
+  `UUID`) are applied directly without re-asking; outside checklist mode,
+  unbounded Sheet types stay bare as supplied unless approved via
+  `input_adjustment_approval`.
 - Triggers: do not infer or propose triggers; always output exactly `N/A`.
 - Indexes: justified actual entries only. No entries means retain headers/table
   and clear all data cells including numbering; no explanatory or N/A rows.

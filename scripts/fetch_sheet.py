@@ -31,7 +31,7 @@ if __package__ in {None, ""}:
     if sys.path[:1] != [_skill_root]:
         sys.path.insert(0, _skill_root)
 
-from scripts.ir_utils import load_json, save_json  # noqa: E402
+from scripts.ir_utils import build_revision_entry, load_json, save_json  # noqa: E402
 from scripts.parse_input import extract_workbook  # noqa: E402
 
 _SHEET_ID_RE = re.compile(
@@ -40,8 +40,9 @@ _SHEET_ID_RE = re.compile(
 
 _VIEWER_LIMITATION = (
     "Google Drive Version History API (revisions.list) requires Editor access and is "
-    "unavailable under Viewer-only permission; reconciliation uses the in-sheet Revision "
-    "Log tab, snapshot SHA-256, previous DOCX changelog, and structural IR diff."
+    "unavailable under Viewer-only permission; reconciliation uses the Tổng quan / "
+    "Revision Log tab (strictly read-only, never editing the source Sheet), snapshot "
+    "SHA-256, previous DOCX changelog, and structural IR diff."
 )
 
 # Header keyword buckets used only to locate candidate revision tables inside a workbook.
@@ -406,7 +407,8 @@ def reconcile_revisions(
                 "severity": "warning",
                 "message": (
                     f"Structural diff detected {len(diff_changes)} schema change(s), "
-                    "but no new matching revision row was found in the Sheet's Revision Log."
+                    "but no new matching revision row was found in the Sheet's Tổng quan / "
+                    "Revision Log. Report this to the user without modifying the source Sheet."
                 ),
             }
         )
@@ -428,7 +430,8 @@ def reconcile_revisions(
                 "severity": "info",
                 "message": (
                     f"Sheet contains {len(sheet_entries_not_in_docx)} revision entries not yet "
-                    "recorded in the previous DOCX; confirm whether to consolidate or list each."
+                    "recorded in the previous DOCX; append one corresponding row per entry to "
+                    "Bảng Ghi Nhận Thay Đổi (never modify the source Sheet)."
                 ),
             }
         )
@@ -450,6 +453,7 @@ def reconcile_revisions(
     return {
         "reconciliation_version": "1.0.0",
         "access_level": access_level,
+        "source_sheet_read_only": True,
         "snapshot_changed": snapshot_changed,
         "sheet_revision_count": len(sheet_revisions),
         "prev_docx_revision_count": len(prev_docx_revisions),
@@ -462,6 +466,135 @@ def reconcile_revisions(
         "discrepancies": discrepancies,
         "limitations": limitations,
     }
+
+
+def _split_description_bullets(description: Any) -> list[str]:
+    text = str(description or "").strip()
+    if not text:
+        return []
+    lines = [line.strip().lstrip("-• ").strip() for line in text.splitlines()]
+    return [line for line in lines if line]
+
+
+def _sheet_entry_to_update_row(
+    entry: dict[str, Any],
+    *,
+    operation_date: str,
+    old_version: str,
+) -> tuple[dict[str, str], str]:
+    ver = str(entry.get("version") or "").strip() or "N/A"
+    date_val = str(entry.get("date") or "").strip() or operation_date
+    bullets = _split_description_bullets(entry.get("description"))
+    if not bullets:
+        bullets = [
+            f"Cập nhật theo lịch sử tab Tổng quan ({ver})"
+            if ver != "N/A"
+            else "Cập nhật theo lịch sử tab Tổng quan"
+        ]
+    source_val = (
+        str(entry.get("author") or "").strip()
+        or str(entry.get("sheet") or "").strip()
+        or "Tổng quan"
+    )
+    row = build_revision_entry(
+        mode="update",
+        operation_date=date_val,
+        changes=bullets,
+        old_version=old_version,
+        new_version=ver,
+        change_source=source_val,
+        sheet_revision_id=str(entry.get("version") or "").strip() or None,
+        sheet_modified_time=str(entry.get("date") or "").strip() or None,
+    )
+    next_version = ver if ver not in {"", "N/A", "chưa cấp"} else old_version
+    return row, next_version
+
+
+def build_revision_entries_from_sheet(
+    *,
+    mode: str,
+    operation_date: str,
+    sheet_revisions: list[dict[str, Any]],
+    prev_docx_revisions: list[dict[str, Any]] | None = None,
+    fallback_changes: list[str] | None = None,
+    default_new_version: str | None = None,
+) -> list[dict[str, str]]:
+    """Build DOCX revision_history rows unified with the Sheet's Tổng quan / Revision Log.
+
+    Never modifies the source Google Sheet.
+    - Create mode: if sheet_revisions exist, emits one corresponding row per entry
+      (first row as Tạo mới / type A, subsequent rows as Chỉnh sửa / type M); otherwise
+      emits the single Tạo mới / type A row.
+    - Update mode: preserves prev_docx_revisions verbatim and appends one corresponding
+      Chỉnh sửa (type M) row per unsynced entry from Tổng quan / Revision Log. When no
+      unsynced Sheet entry exists and fallback_changes are supplied, appends one row
+      from fallback_changes.
+    """
+    if mode not in {"create", "update"}:
+        raise ValueError("mode must be create or update")
+
+    if mode == "create":
+        if not sheet_revisions:
+            return [
+                build_revision_entry(
+                    mode="create",
+                    operation_date=operation_date,
+                    new_version=default_new_version,
+                )
+            ]
+        rows: list[dict[str, str]] = []
+        first = sheet_revisions[0]
+        first_ver = str(first.get("version") or "").strip() or default_new_version
+        first_date = str(first.get("date") or "").strip() or operation_date
+        rows.append(
+            build_revision_entry(
+                mode="create",
+                operation_date=first_date,
+                new_version=first_ver,
+                sheet_revision_id=str(first.get("version") or "").strip() or None,
+                sheet_modified_time=str(first.get("date") or "").strip() or None,
+            )
+        )
+        running_version = first_ver or "N/A"
+        for entry in sheet_revisions[1:]:
+            row, running_version = _sheet_entry_to_update_row(
+                entry, operation_date=operation_date, old_version=running_version
+            )
+            rows.append(row)
+        return rows
+
+    preserved = [dict(r) for r in (prev_docx_revisions or [])]
+    reconciled = reconcile_revisions(
+        sheet_revisions=sheet_revisions,
+        prev_docx_revisions=preserved,
+    )
+    unsynced = reconciled["sheet_entries_not_in_docx"]
+
+    running_version = "N/A"
+    for prev_row in preserved:
+        prev_ver = str(prev_row.get("new_version") or "").strip()
+        if prev_ver and prev_ver.lower() not in {"n/a", "chưa cấp"}:
+            running_version = prev_ver
+
+    if unsynced:
+        for entry in unsynced:
+            row, running_version = _sheet_entry_to_update_row(
+                entry, operation_date=operation_date, old_version=running_version
+            )
+            preserved.append(row)
+        return preserved
+
+    if fallback_changes:
+        preserved.append(
+            build_revision_entry(
+                mode="update",
+                operation_date=operation_date,
+                changes=fallback_changes,
+                old_version=running_version,
+                new_version=default_new_version,
+            )
+        )
+    return preserved
 
 
 def _cmd_fetch(args: argparse.Namespace) -> int:

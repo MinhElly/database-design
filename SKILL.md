@@ -37,10 +37,14 @@ presentation, input ownership, scope and delivery contract.
 - For a Google Sheets link, run
   `<python> "<skill-root>/scripts/fetch_sheet.py"` (or ingest the downloaded
   `.xlsx` snapshot) to save a deterministic `.xlsx` snapshot, extract any
-  in-sheet Revision Log rows, and record `source_sheet` provenance. Under
-  **Viewer-only** access, Google Drive Version History (`revisions.list`) is
-  unavailable; disclose that limitation honestly and reconcile using the in-sheet
-  Revision Log tab, local snapshot hashes, previous DOCX changelog, and `diff_ir`.
+  revision history rows from the **Tổng quan / Overview** (or Revision Log) tab,
+  and record `source_sheet` provenance. **Never modify or write back to the
+  source Google Sheet—even when Editor access exists; always report any
+  discrepancies back to the user.** Under **Viewer-only** access, Google Drive
+  Version History (`revisions.list`) is unavailable; disclose that limitation
+  honestly, unify with the changelog on the **Tổng quan / Overview** (or
+  Revision Log) tab, write **one corresponding revision row per entry**, and
+  reconcile with local snapshot hashes, previous DOCX changelog, and `diff_ir`.
 - Update also needs the previous DOCX, updated input and input scope (`full`,
   `partial`, `unknown`). Ask if unclear; absence is never permission to delete.
   Read [update-mode.md](references/update-mode.md).
@@ -64,30 +68,31 @@ presentation, input ownership, scope and delivery contract.
 
 1. Extract using `parse_input.py --input <input.xlsx> --output <raw.json>` (after
    fetching a `.xlsx` snapshot via `fetch_sheet.py` when input is a Google Sheets
-   link) and read [input-schema.md](references/input-schema.md). Preserve input
-   type/bounds, nullable and UI filter flags verbatim with source cells. **Never
-   infer, guess, or propose missing field lengths/precision/scale**—keep unbounded
-   Sheet types bare as supplied (e.g., `VARCHAR` stays `VARCHAR`, never
-   `VARCHAR(255)` or `VARCHAR(chưa cấp)`). Altering any input type, bound or
-   nullable requires explicit user confirmation (`input_adjustment_approval`); if
-   a PK conflicts with explicit nullable, ask to adjust nullable. Filter is an
-   access clue, not an automatic index.
+   link) and read [input-schema.md](references/input-schema.md). Always preserve
+   raw BA input in `input_data_type`, `input_nullable`, and `input_filter` with
+   source cells for traceability. Filter is an access clue, not an automatic
+   index.
 2. Read [rules-3nf.md](references/rules-3nf.md),
    [rules-performance.md](references/rules-performance.md), and
-   [checklist-standards.md](references/checklist-standards.md). Analyze business
-   dependencies, PK (`id UUID`, `pk_<table>_<col>`), logical FK relationships
-   (indexed only, no physical FK constraints when `logical_fk_only: true`),
-   uniqueness, single-column `idx_<col>` indexes (no composite indexes; no
-   indexes on `BOOLEAN`/`ENUM`/`TINYINT`/`status`), mandatory `status` soft-delete
-   and 4 audit columns (`created_date DATETIME`, `last_modified_date DATETIME`,
-   `created_by VARCHAR(50)`, `last_modified_by VARCHAR(50)`), sensitive data
-   encryption flags, and year/month partitioning for time-growing log/history
-   tables. **Do not infer or propose triggers**; the Trigger field is always
-   `N/A`. Never infer FKs solely from names or claim structural QA proves 3NF.
-   No default DBMS is selected: retain null/unknown and ask when a physical
-   decision depends on it. Apply checklist adjustments that alter explicit BA
-   input types/bounds/nullable only after user confirmation
-   (`input_adjustment_approval`).
+   [checklist-standards.md](references/checklist-standards.md). **Apply the
+   internal Checklist standards (`RCHK-*`) directly during design without
+   pausing to ask for user confirmation** (including aligning naming, PK
+   `id UUID` / `pk_<table>_<col>`, logical FK relationships indexed via
+   `idx_<col>` with `logical_fk_only: true` and no physical FK constraints,
+   single-column indexes only with no indexes on `BOOLEAN`/`ENUM`/`TINYINT`/`status`,
+   mandatory `status` soft-delete and 4 audit columns `created_date DATETIME`,
+   `last_modified_date DATETIME`, `created_by VARCHAR(50)`,
+   `last_modified_by VARCHAR(50)`, standard data types/bounds per Checklist
+   #28–38 such as `SMALLINT` for years, `DECIMAL(19,4)` for money, and
+   right-sized `CHAR`/`VARCHAR` lengths, sensitive data encryption flags, and
+   year/month partitioning for time-growing log/history tables). Summarize all
+   checklist adjustments in the final chat summary for Dev/SA review. Outside
+   checklist standards (when `standards_profile` is not `"checklist"`), keep
+   unbounded Sheet types bare and require `input_adjustment_approval` for type,
+   bound, or nullable changes. **Do not infer or propose triggers**; the Trigger
+   field is always `N/A`. Never infer FKs solely from names or claim structural
+   QA proves 3NF. No default DBMS is selected: retain null/unknown and ask when
+   a physical decision depends on it.
 3. Write [Design IR](assets/ir.schema.json) (set
    `design_context.standards_profile: "checklist"` and
    `design_context.logical_fk_only: true` when following the standard checklist).

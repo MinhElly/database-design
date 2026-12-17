@@ -4,7 +4,7 @@ This reference guides **Step 1 (Understand)** when extracting Excel workbooks vi
 
 > **Real Workbook Compatibility Notes (Sanitized):** `scripts/parse_input.py` has been verified against a real internal multi-sheet `Input CSDL` workbook without hardcoding its sheet names or layout. Key structural patterns observed (never assumed universal):
 > - **Multi-section overview sheets:** A single overview tab may stack multiple sections vertically (header banner, conventions, revision log, table catalog with internal hyperlinks and dynamic `COUNTA`/`INDIRECT` formulas, and a relationship matrix with cardinality dropdowns) starting at an offset column rather than `A1`.
-> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds (e.g., `VARCHAR`, `DECIMAL`) are normal BA input. Preserve them **verbatim** in both `input_data_type` and `data_type` with `length: null` / `precision: null` / `scale: null`. **Never infer, guess, or propose missing field lengths or precision/scale**—the Sheet may be updated with bounds later. Keep unbounded types bare (e.g., `VARCHAR`); altering or adding bounds requires explicit user confirmation (`input_adjustment_approval`). Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
+> - **One-sheet-per-table & dropdown conventions:** Generic types without bounds (e.g., `VARCHAR`, `DECIMAL`) are normal BA input. Always preserve the raw BA input verbatim in `input_data_type` (with source cell) for traceability. When designing under the standard internal Checklist (`standards_profile: "checklist"`), align types/bounds/naming/PK/audit directly to [checklist-standards.md](checklist-standards.md) without pausing to ask for confirmation, and summarize adjustments in chat. Outside checklist mode, keep unbounded types bare (`length: null` / `precision: null` / `scale: null`) unless explicitly confirmed via `input_adjustment_approval`. Capture an explicit Required/NOT NULL flag as `input_required: true`; a blank BA flag is not evidence for a Y in the Word Nullable column.
 > - **Pre-filled blank template tabs:** A template worksheet for new tables may contain pre-filled row-numbering formulas (`=IF(...,"",ROW()-...)`), so `is_empty` is `false` even though zero business fields are populated. Identify and skip unfilled template tabs by inspecting their content, never by `is_empty` alone.
 > - **Inline prose keys:** Primary/foreign/unique semantics may appear inside business description text or a separate relationship matrix rather than a dedicated `Key` column.
 
@@ -25,15 +25,15 @@ No separate JSON Schema file is maintained for Raw Input JSON because `scripts/p
 
 ## 2. Raw Input JSON Contract (`scripts/parse_input.py`) & Google Sheets Input (`scripts/fetch_sheet.py`)
 
-When the input is a **Google Sheets link** (`https://docs.google.com/spreadsheets/d/<file_id>/...`), fetch a deterministic `.xlsx` snapshot and extract any in-sheet Revision Log metadata first:
+When the input is a **Google Sheets link** (`https://docs.google.com/spreadsheets/d/<file_id>/...`), fetch a deterministic `.xlsx` snapshot and extract any revision history rows from the **Tổng quan / Overview** (or dedicated Revision Log) tab first:
 
 ```bash
 <python-interpreter> "<skill-root>/scripts/fetch_sheet.py" fetch --url "<google_sheet_url>" --output-dir <work_dir/sheet> --json
 ```
 
-If the link requires authenticated browser/plugin export (e.g., via `gdrive`/`gsheets` plugin), save the exported `.xlsx` into `<work_dir/sheet>` and pass `--snapshot <exported.xlsx>` to `fetch_sheet.py` so provenance (`file_id`, `url`, `content_sha256`, `access_level: "viewer"`) and any in-sheet Revision Log rows are recorded deterministically.
+If the link requires authenticated browser/plugin export (e.g., via `gdrive`/`gsheets` plugin), save the exported `.xlsx` into `<work_dir/sheet>` and pass `--snapshot <exported.xlsx>` to `fetch_sheet.py` so provenance (`file_id`, `url`, `content_sha256`, `access_level: "viewer"`) and any in-sheet **Tổng quan / Revision Log** rows are recorded deterministically. **The source Google Sheet is strictly read-only: never edit or write back to the Sheet even when Editor access exists; report any discrepancies to the user.**
 
-> **Viewer-Only Permission Note:** Under **Viewer** access, Google Drive's Version History API (`revisions.list`) is blocked by Google. Never fabricate Drive revision IDs or timestamps. Instead, disclose the Viewer limitation and reconcile changes using: (1) any in-sheet Revision Log tab, (2) saved local snapshot hashes, (3) the previous DOCX's revision history table, and (4) `scripts/diff_ir.py`.
+> **Viewer-Only Permission Note:** Under **Viewer** access, Google Drive's Version History API (`revisions.list`) is blocked by Google. Never fabricate Drive revision IDs or timestamps. Instead, disclose the Viewer limitation, unify revision entries with the **Tổng quan / Overview** (or Revision Log) tab (writing one corresponding row per entry), and reconcile changes using: (1) the **Tổng quan / Revision Log** tab, (2) saved local snapshot hashes, (3) the previous DOCX's revision history table, and (4) `scripts/diff_ir.py`.
 
 Then run deterministic Excel extraction:
 

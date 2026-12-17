@@ -2,9 +2,9 @@
 
 Tài liệu này quy định **Checklist thiết kế CSDL chuẩn nội bộ** (38 tiêu chí thiết kế + bảng chọn 23 kiểu dữ liệu) áp dụng khi thiết kế bảng, cột, khóa, index, partition, bảo mật và ánh xạ kiểu dữ liệu trong skill `database-design`.
 
-> **Nguyên tắc phối hợp với Input Sheet của BA (`QA-INPUT-*`):**
-> - Các quyết định thuộc trách nhiệm thiết kế kỹ thuật (đặt tên chuẩn khi Sheet chưa có tên vật lý, chuẩn hóa tên ràng buộc `pk_<table>_<col>`, tên index `idx_<col>`, thiết kế quan hệ logic không tạo FK constraint vật lý (`logical_only: true`), không suy diễn trigger (`N/A`), đánh partition theo năm/tháng cho bảng log/lịch sử, đánh dấu mã hóa trường nhạy cảm) được áp dụng trực tiếp với `status: "proposed"`.
-> - Nếu việc áp dụng Checklist làm thay đổi **kiểu dữ liệu, độ dài/precision/scale, tên cột/bảng gốc, hoặc `nullable`** đã ghi tường minh trên Sheet BA (ví dụ: bổ sung độ dài `VARCHAR(n)` / `DECIMAL(19,4)`, đổi `INT` năm → `SMALLINT`, thay `is_deleted`/`deleted` bằng `status`, chuyển `nullable` → `NOT NULL`), Agent phải liệt kê rõ các điều chỉnh đề xuất để người dùng xác nhận và ghi `input_adjustment_approval` vào Design IR trước khi chốt (không tự ý sửa ngầm).
+> **Nguyên tắc phối hợp với Input Sheet của BA (Áp dụng thẳng không cần hỏi lại):**
+> - **Mặc định áp dụng trực tiếp chuẩn Checklist (`standards_profile: "checklist"`, `logical_fk_only: true`) mà không cần dừng lại hỏi xác nhận người dùng** — bao gồm cả chuẩn hóa tên bảng/cột, PK `id UUID` (`pk_<table>_<col>`), đổi kiểu dữ liệu/độ dài theo bảng chuẩn (vd: `SMALLINT` cho năm, `DECIMAL(19,4)` cho tiền tệ, bổ sung độ dài hợp lý cho `CHAR`/`VARCHAR`), chuyển `is_deleted`/`deleted` sang `status`, bổ sung 4 cột audit, thiết kế quan hệ logic không tạo FK constraint vật lý (`logical_only: true`) kèm index `idx_<col>`, không suy diễn trigger (`N/A`), đánh partition theo năm/tháng cho bảng log/lịch sử và đánh dấu mã hóa trường nhạy cảm.
+> - Vẫn giữ nguyên giá trị gốc từ Sheet BA vào `input_data_type`, `input_nullable`, `input_filter` trong Design IR để truy vết, và **tóm tắt rõ các điểm đã chuẩn hóa theo Checklist trong tin nhắn bàn giao cuối cùng** để Dev/SA rà soát. Chỉ dừng lại hỏi người dùng khi có mâu thuẫn nghiệp vụ, phạm vi cập nhật không rõ (`partial`/`unknown`), thay đổi cấu trúc/khổ giấy template Word, hoặc quyết định vật lý phụ thuộc DBMS chưa xác định.
 
 ---
 
@@ -53,7 +53,7 @@ Tài liệu này quy định **Checklist thiết kế CSDL chuẩn nội bộ** 
 
 | STT | Hạng mục | Yêu cầu chuẩn |
 | :--- | :--- | :--- |
-| 28–29 | Kiểu dữ liệu & Độ dài | Chọn đúng kiểu theo bảng bên dưới; xác định rõ độ dài cho từng trường `CHAR`/`VARCHAR`, tránh `VARCHAR` quá lớn. *(Nếu Sheet BA để trống độ dài, xin xác nhận người dùng qua `input_adjustment_approval` trước khi bổ sung).* |
+| 28–29 | Kiểu dữ liệu & Độ dài | Chọn đúng kiểu theo bảng bên dưới; xác định rõ độ dài hợp lý cho từng trường `CHAR`/`VARCHAR`, tránh `VARCHAR` quá lớn. *(Áp dụng trực tiếp theo Checklist khi `standards_profile: "checklist"`, vẫn lưu nguyên gốc `input_data_type` để truy vết và báo tóm tắt cho Dev/SA).* |
 | 30 | Nullable | Ghi rõ trường bắt buộc (`NOT NULL`) và trường cho phép `NULL`. |
 | 31 | Đồng nhất kiểu dữ liệu | Các trường cùng mục đích giữa các bảng phải cùng kiểu dữ liệu (vd: `from_date`, `to_date` thống nhất `DATE` hoặc `DATETIME`, không trộn lẫn). |
 | 32 | Mã hóa dữ liệu nhạy cảm | Đánh dấu (`encrypted: true`, `encryption_note`) cho các trường nhạy cảm (mật khẩu, token, CCCD/CMND, hộ chiếu, bí mật cá nhân) — không lưu plaintext. |

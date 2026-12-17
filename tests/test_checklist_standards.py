@@ -290,3 +290,23 @@ def test_qa_cli_checklist_flag(tmp_path: Path) -> None:
     assert proc.returncode == 1
     payload = json.loads(proc.stdout)
     assert any(e["code"] == "RCHK-TABLE-STATUS" for e in payload["errors"])
+
+
+def test_checklist_mode_applies_input_adjustments_without_reasking() -> None:
+    ir = _compliant_ir()
+    # Raw BA Sheet had unbounded VARCHAR, INT year, unbounded DECIMAL, and nullable=True on PK
+    cols = {col["name"]: col for col in ir["tables"][0]["columns"]}
+    cols["id"]["input_data_type"] = "BIGINT"
+    cols["id"]["input_nullable"] = True
+    cols["code"]["input_data_type"] = "VARCHAR"
+    cols["salary_amount"]["input_data_type"] = "DECIMAL"
+    cols["birth_year"]["input_data_type"] = "INT"
+
+    report = qa_check.evaluate_qa(ir, stage="design", check_checklist=True)
+    assert report.passed, report.errors
+    assert not any(
+        e.code in {"QA-INPUT-ADJUSTMENT", "QA-INPUT-BOUND-FABRICATED"} for e in report.errors
+    )
+    warn_codes = {w.code for w in report.warnings}
+    assert "QA-CHECKLIST-INPUT-ADJUSTED" in warn_codes
+
