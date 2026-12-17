@@ -101,21 +101,19 @@ Người mới cần nắm rõ các giới hạn kỹ thuật hiện tại để
 1. **Google Sheets ở quyền Viewer & quy tắc chỉ đọc:**
    - Khi chỉ có quyền **Viewer**, Google Drive khóa API lịch sử phiên bản (`revisions.list`). Skill khắc phục bằng cách đọc tab `Tổng quan` / `Revision Log` trong Sheet và đối chiếu 3 chiều với hash snapshot cục bộ + lịch sử DOCX cũ + `diff_ir`, đồng thời thông báo rõ giới hạn này.
    - Ngay cả khi có quyền Editor, skill **không bao giờ sửa hay ghi ngược lên Google Sheet gốc**; nếu thiếu log thay đổi trên Sheet, bạn cần tự cập nhật.
-2. **Ảnh ERD phụ thuộc skill `diagram-design` (+ Playwright):**
-   - Skill không dùng bộ vẽ ERD tự chế để đảm bảo chất lượng hình ảnh. Nếu máy chưa cài `diagram-design` (và Playwright/Chromium), bước nhúng ảnh ERD PNG sẽ bị hạn chế (tài liệu ở trạng thái `draft`), tuy nhiên file **`.drawio` vẫn xuất bình thường** để bạn mở và chỉnh sửa bằng draw.io.
-3. **Mục lục Word (TOC) & soi trang in trực quan:**
+2. **Mục lục Word (TOC) & soi trang in trực quan:**
    - Thư viện `python-docx` không tự tính lại số trang/Mục lục (skill đã bật cờ tự cập nhật khi mở bằng Word — bạn chỉ cần bấm *Update Field* khi mở file).
    - Để kiểm tra trực quan từng trang đạt mức `ready_for_review`, máy cần có **Microsoft Word** hoặc **LibreOffice**; nếu không có, skill vẫn bàn giao bản `draft` và báo rõ chưa soi được layout trang in.
-4. **Hạn chế của Update Mode trên file DOCX phức tạp:**
+3. **Hạn chế của Update Mode trên file DOCX phức tạp:**
    - Hoạt động ổn định nhất khi thêm/sửa cột, kiểu dữ liệu, mô tả trong các bảng đã có.
    - Chưa hỗ trợ thao tác tự xóa hẳn nguyên một khối bảng (`remove_table`) trên file `.docx` v1 đã bung nhiều bảng, và chưa hỗ trợ vừa Update vừa chuyển sang một template khác hoàn toàn.
    - Chưa hỗ trợ xử lý tự động các cấu trúc Word đặc biệt như: gộp ô dọc (`vMerge`) trong dòng lặp dữ liệu, bảng lồng bảng (nested table), SmartArt, Textbox/Shape, Tracked Changes, Word Comments hoặc đối tượng OLE (gặp các phần tử này tài liệu sẽ giữ ở trạng thái `draft`).
-5. **Đầu vào Excel có công thức/macro & dữ liệu mẫu nội bộ:**
+4. **Đầu vào Excel có công thức/macro & dữ liệu mẫu nội bộ:**
    - `parse_input.py` không chạy macro và không tự tính lại công thức Excel (để an toàn). Nếu file Excel dùng công thức sinh tên bảng/cột/kiểu dữ liệu, hãy mở bằng Excel và bấm **Save** trước để Excel ghi sẵn giá trị cache.
    - Repo không phân phối file Excel/Template Word nội bộ thật của công ty; bạn phải cung cấp file thật khi chạy.
-6. **QA tự động (`qa_check.py`) không thay thế đánh giá của Dev/SA:**
+5. **QA tự động (`qa_check.py`) không thay thế đánh giá của Dev/SA:**
    - Công cụ QA tự động kiểm tra schema JSON, tính nhất quán cấu trúc và các quy tắc tất định `RCHK-*`, nhưng **không thể thay thế** tư duy đánh giá 3NF chuyên sâu, tối ưu truy vấn thực tế trên production hay chữ ký duyệt của Dev/SA.
-7. **Môi trường mạng lần chạy đầu:**
+6. **Môi trường mạng lần chạy đầu:**
    - Bước tự động bootstrap Python lần đầu cần truy cập PyPI. Nếu máy chạy trong mạng nội bộ bị chặn internet, cần cài thủ công từ mirror nội bộ bằng `pip install -r requirements.txt`.
 
 ---
