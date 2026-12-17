@@ -107,6 +107,7 @@ def test_export_drawio_emits_valid_mxfile_with_bare_types_and_fk_edges(tmp_path:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     summary = json.loads(proc.stdout)
     assert summary["ok"] is True

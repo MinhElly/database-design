@@ -78,6 +78,7 @@ def test_fetch_cli_viewer_snapshot_extracts_revisions_and_discloses_limitation(
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
     )
     data = json.loads(proc.stdout)
     assert data["ok"] is True
